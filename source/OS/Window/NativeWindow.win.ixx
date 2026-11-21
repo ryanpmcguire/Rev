@@ -1243,6 +1243,12 @@ export namespace Rev {
         uint64_t lastInputUs = 0;
 
         uint64_t inputTimeUs() {
+            return tickToUs(static_cast<DWORD>(GetMessageTime()));
+        }
+
+        // Any tick-clock input time (GetMessageTime, MOUSEMOVEPOINT::time) to
+        // QPC microseconds, by the same rule. Callers stamp in time order.
+        uint64_t tickToUs(DWORD tick) {
 
             LARGE_INTEGER now, frequency;
             QueryPerformanceCounter(&now);
@@ -1255,7 +1261,7 @@ export namespace Rev {
                 (ticks % perSecond) * 1000000ull / perSecond;
 
             // Signed 32-bit difference survives the 49.7-day tick wrap.
-            const LONG ageMs = static_cast<LONG>(GetTickCount() - static_cast<DWORD>(GetMessageTime()));
+            const LONG ageMs = static_cast<LONG>(GetTickCount() - tick);
             const uint64_t ageUs = ageMs > 0 ? static_cast<uint64_t>(ageMs) * 1000ull : 0;
 
             uint64_t stamp = nowUs > ageUs ? nowUs - ageUs : 0;
@@ -1265,6 +1271,74 @@ export namespace Rev {
             return stamp;
         }
         
+        // Moves the OS folded into one WM_MOUSEMOVE (GetMouseMovePointsEx).
+        // 64 = the size of the OS's own mouse-point buffer (documented), so the
+        // whole buffer is asked for, never a tuned depth.
+        static constexpr int MovePointsMax = 64;
+        MOUSEMOVEPOINT lastMovePoint {};   // last point delivered (display px, tick ms)
+        bool hasLastMovePoint = false;
+        WinMovePoint foldedPoints[MovePointsMax] {};
+
+        // Fills foldedPoints with the positions the OS kept between the last
+        // delivered move and `current` (screen px), oldest first; returns how
+        // many. Fails soft: any error yields 0, i.e. one point per message.
+        size_t recoverMovePoints(POINT current) {
+
+            MOUSEMOVEPOINT in {};
+            in.x = current.x & 0x0000FFFF;   // documented input format
+            in.y = current.y & 0x0000FFFF;
+            in.time = static_cast<DWORD>(GetMessageTime());
+
+            MOUSEMOVEPOINT history[MovePointsMax];
+            const int n = GetMouseMovePointsEx(sizeof(MOUSEMOVEPOINT), &in, history, MovePointsMax, GMMP_USE_DISPLAY_POINTS);
+
+            // Documented sign fix for display points (monitors left/above primary).
+            auto fix = [](MOUSEMOVEPOINT p) {
+                if (p.x > 32767) { p.x -= 65536; }
+                if (p.y > 32767) { p.y -= 65536; }
+                return p;
+            };
+            auto same = [](const MOUSEMOVEPOINT& a, const MOUSEMOVEPOINT& b) {
+                return a.x == b.x && a.y == b.y && a.time == b.time;
+            };
+
+            MOUSEMOVEPOINT now = in; now.x = current.x; now.y = current.y;
+            size_t count = 0;
+
+            // history[0] is `in` itself, newest first after it. New = everything
+            // after the last delivered point: found by identity, else by time.
+            if (n > 1 && !(hasLastMovePoint && same(now, lastMovePoint))) {
+
+                int end = n; // first index NOT new (exclusive bound of new points)
+                for (int i = 1; i < n; ++i) {
+                    MOUSEMOVEPOINT p = fix(history[i]);
+                    if (hasLastMovePoint && same(p, lastMovePoint)) { end = i; break; }
+                    if (hasLastMovePoint && static_cast<LONG>(p.time - lastMovePoint.time) < 0) { end = i; break; }
+                }
+
+                if (!hasLastMovePoint) { end = 1; } // first move: no baseline, deliver as today
+
+                for (int i = end - 1; i >= 1; --i) {
+                    MOUSEMOVEPOINT p = fix(history[i]);
+                    foldedPoints[count++] = { p.x, p.y, tickToUs(p.time) };
+                }
+            }
+
+            lastMovePoint = now;
+            hasLastMovePoint = true;
+
+            return count;
+        }
+
+        // True while the key is physically down now, whichever window has focus
+        // (GetAsyncKeyState). Not per-window bookkeeping, unlike Event::keyboard.
+        static bool isKeyDown(Key key) {
+            for (const auto& [vk, k] : WinKeys) {
+                if (k == key && (GetAsyncKeyState(vk) & 0x8000) != 0) { return true; }
+            }
+            return false;
+        }
+
         // Translate Win32 keycode to unified Key enum
         Key getKey(WPARAM wp) {
             auto it = WinKeys.find(static_cast<int>(wp));
@@ -1704,11 +1778,13 @@ export namespace Rev {
                     POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
                     ClientToScreen(h, &pt);
 
-                    self->notifyEvent({
-                        WinEvent::Type::MouseMove,
-                        0, 0,
-                        pt.x, pt.y
-                    });
+                    // Stamped before notifyEvent stamps the current point, so
+                    // times stay non-decreasing (tickToUs clamps).
+                    WinMovePoints folded { self->foldedPoints, self->recoverMovePoints(pt) };
+
+                    WinEvent event { WinEvent::Type::MouseMove, 0, 0, pt.x, pt.y };
+                    event.data = folded.count ? &folded : nullptr;
+                    self->notifyEvent(event);
 
                     return 0;
                 }

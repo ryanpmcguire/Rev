@@ -20,6 +20,7 @@ import Rev.Appearance;
 import Rev.Element.Event;
 
 import Rev.NativeWindow;
+import Rev.InputHistory;
 import Rev.Graphics.Canvas;
 
 import Rev.Core.Resource;
@@ -104,6 +105,9 @@ export namespace Rev {
         // Native windowing
         NativeWindow* window = nullptr;
         Details details;
+
+        // Rolling record of this window's input (~1 s); see InputHistory.ixx.
+        InputHistory inputHistory;
 
         bool shouldClose = false;
 
@@ -835,6 +839,9 @@ export namespace Rev {
                 window = (NativeWindow*)event.subject;
             }
 
+            this->event.inputHistory = &inputHistory;
+            recordInput(event);
+
             switch (event.type) {
 
                 case (WinEvent::Create): { this->onOpen(); break; }
@@ -880,6 +887,69 @@ export namespace Rev {
                 case (WinEvent::FileDrop): { this->onFileDropped(event); break; }
                 case (WinEvent::Null):
                 case (WinEvent::Clear): { break; }
+            }
+        }
+
+        // Input history: append what the OS reported, before dispatch, so the
+        // handler of this input already sees it as the newest record. Modifiers
+        // are those held before this input applies. Records only; dispatch is
+        // unchanged.
+        void recordInput(const WinEvent& e) {
+
+            InputRecord r;
+            r.inputUs = e.inputUs;
+            r.modifiers =
+                (this->event.keyboard.ctrl ? InputRecord::Ctrl : 0) |
+                (this->event.keyboard.shift ? InputRecord::Shift : 0) |
+                (this->event.keyboard.alt ? InputRecord::Alt : 0);
+
+            switch (e.type) {
+
+                case (WinEvent::MouseMove): {
+
+                    if (const auto* folded = static_cast<const WinMovePoints*>(e.data)) {
+                        for (size_t i = 0; i < folded->count; ++i) {
+                            const WinMovePoint& p = folded->points[i];
+                            InputRecord m = r;
+                            Pos local = screenToLocal(float(p.x), float(p.y));
+                            m.x = local.x; m.y = local.y;
+                            m.inputUs = p.inputUs;
+                            inputHistory.record(m);
+                        }
+                    }
+
+                    Pos local = screenToLocal(float(e.c), float(e.d));
+                    r.x = local.x; r.y = local.y;
+                    inputHistory.record(r);
+                    break;
+                }
+
+                case (WinEvent::MouseButton): {
+                    r.kind = e.b ? InputRecord::Kind::ButtonDown : InputRecord::Kind::ButtonUp;
+                    r.code = static_cast<int32_t>(e.a);
+                    Pos local = screenToLocal(float(e.c), float(e.d));
+                    r.x = local.x; r.y = local.y;
+                    inputHistory.record(r);
+                    break;
+                }
+
+                case (WinEvent::MouseWheel): {
+                    r.kind = InputRecord::Kind::Wheel;
+                    r.x = this->event.mouse.pos.x; r.y = this->event.mouse.pos.y;
+                    r.wheelX = float(e.c); r.wheelY = float(e.d);
+                    inputHistory.record(r);
+                    break;
+                }
+
+                case (WinEvent::Keyboard): {
+                    r.kind = e.b ? InputRecord::Kind::KeyDown : InputRecord::Kind::KeyUp;
+                    r.code = static_cast<int32_t>(e.a);
+                    r.x = this->event.mouse.pos.x; r.y = this->event.mouse.pos.y;
+                    inputHistory.record(r);
+                    break;
+                }
+
+                default: { break; }
             }
         }
 

@@ -14,6 +14,7 @@ import Rev.Graphics.Canvas;
 import Rev.GlobalTime;
 import Rev.Core.Pos;
 import Rev.Appearance;
+import Rev.InputHistory;
 
 export namespace Rev::Element {
 
@@ -206,6 +207,11 @@ export namespace Rev::Element {
         // `time` above is the dispatch time in ms. Use inputUs for speed (delta
         // position over delta inputUs). 0 = the platform does not stamp it yet.
         uint64_t inputUs = 0;
+
+        // The dispatching window's rolling input history (~1 s), including the
+        // current input as its newest record. Read it with a cursor you keep
+        // (InputHistory::since). Null when no window dispatched this event.
+        const Rev::InputHistory* inputHistory = nullptr;
         int id = 0;
 
         Graphics::Canvas* canvas;
