@@ -211,6 +211,11 @@ export namespace Rev::Element {
 
         bool propagate = true;
         bool causedRefresh = false;
+
+        // True only on the mouseUp the window synthesises when it loses mouse
+        // capture mid-drag (Window::onCaptureLost): the user did not release.
+        // A gesture that must not commit on capture loss checks it and rolls back.
+        bool cancelled = false;
         uint64_t firstTime = 0; uint64_t time = 0;
 
         // When the OS generated the current input (mouse move/button/wheel, key),
@@ -235,6 +240,7 @@ export namespace Rev::Element {
             time = GlobalTime::CurrentMs();
             propagate = true;
             causedRefresh = false;
+            cancelled = false;
 
             mouse.cursor = Appearance::Cursor::Unset;
         }

@@ -235,8 +235,18 @@ uses exactly this (`Text.ixx`).
 One platform wrinkle, handled for you: if the OS yanks mouse capture mid-drag (alt-tab, a
 system dialog steals focus), the gesture would otherwise leave `press`/`drag` stuck on.
 The window catches `WM_CAPTURECHANGED` and **synthesizes a release** (`onCaptureLost`) so
-the flags unwind cleanly. You never see it; it just means your drag state can't get
-wedged.
+the flags unwind cleanly. Your `onMouseUp` runs as usual, so a drag ends and, by default,
+commits.
+
+That synthesised release carries **`e.cancelled == true`** (`Event.ixx`; false on every
+other event, reset by `resetBeforeDispatch`). The user did not let go, so a gesture whose
+commit would be wrong (a retime, a reorder) checks it and rolls back:
+
+```cpp
+onMouseUp([this](Event& e) { if (e.cancelled) { cancel(); } else { commit(); } });
+```
+
+Gestures where keeping the dragged result is fine (a slider, a paint stroke) ignore it.
 
 ---
 

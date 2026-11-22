@@ -1247,10 +1247,12 @@ export namespace Rev {
             event.mouse.rb.set(NativeWindow::ButtonAction::Release, event.mouse.pos);
 
             event.resetBeforeDispatch();
+            event.cancelled = true;
             this->setTargets(event);
 
             this->mouseUp(event);
 
+            event.cancelled = false;
             this->refresh(event);
         }
 
