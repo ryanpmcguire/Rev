@@ -80,6 +80,10 @@ export namespace Rev {
             bool noActivate = false;
             bool clickThrough = false;
 
+            // On deactivation, unwind the whole focus chain (fields commit through
+            // onLoseFocus). False keeps focus window-local across window switches.
+            bool releaseFocusOnDefocus = true;
+
             std::string display = "";
 
             NativeWindow::Size nativeSize() const {
@@ -898,6 +902,20 @@ export namespace Rev {
                     this->event.mouse.lb.release();
                     this->event.mouse.mb.release();
                     this->event.mouse.rb.release();
+                    if (details.releaseFocusOnDefocus) {
+                        // Deepest first, so each loseFocus finds no focused child
+                        // (its own recursion would skip children still flagged hit).
+                        auto release = [this](auto& self, Element& el) -> void {
+                            for (Element* pChild : el.children) {
+                                if (pChild->targetFlags.focus) { self(self, *pChild); }
+                            }
+                            this->event.propagate = true;
+                            el.loseFocus(this->event);
+                        };
+                        for (Element* pChild : this->children) {
+                            if (pChild->targetFlags.focus) { release(release, *pChild); }
+                        }
+                    }
                     this->onDefocus();
                     break;
                 }
@@ -1183,6 +1201,11 @@ export namespace Rev {
 
             switch (action) {
                 case (NativeWindow::ButtonAction::Press): {
+                    // A press outside this window's focused text releases it before
+                    // dispatch, even if the hit element stops propagation.
+                    if (shared && shared->focusedText && !shared->focusedText->targetFlags.hit) {
+                        shared->focusedText->loseFocus(event);
+                    }
                     this->mouseDown(event);
                     break;
                 }

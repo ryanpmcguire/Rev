@@ -281,6 +281,17 @@ reads itself as already unfocused. (Again handy: the jog pad's `onLoseFocus` rec
 intent, and because `focus` is already false, the keyboard contribution correctly drops to
 zero.)
 
+> **Focused text is window-local and released by any outside press.** Each window owns its
+> `Shared`, so `shared->focusedText` (set by an editable `Text` in `gainFocus`) names the
+> field focused *in that window*. Before a press is dispatched, the window calls that field's
+> `loseFocus` if the press is outside it (`OS/Window/Window.ixx`, `onMouseButton`), so
+> clicking a canvas or a button that stops propagation still commits and defocuses the field.
+> Deactivating the window unwinds its whole focus chain, deepest first, in the existing
+> `WinEvent::Defocus` path (so fields commit through `onLoseFocus`). A window that wants
+> focus kept across window switches sets `Window::Details::releaseFocusOnDefocus = false`.
+> A no-activate popup never deactivates its owner, so it leaves the owner's focus alone. Key handlers asking "is a field focused?" ask their own
+> element's `shared`, never another window's.
+
 > **`tabStop`** marks an element as *intended* to be reachable by keyboard focus. It's the
 > opt-in flag for tab traversal; today focus is driven primarily by pointer presses as
 > described above. Set it on things that should be focusable, but don't rely on it to be
