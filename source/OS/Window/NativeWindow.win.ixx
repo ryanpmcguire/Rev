@@ -474,6 +474,16 @@ export namespace Rev {
             // No OS title bar, but a native resizable frame. See WM_NCCALCSIZE /
             // WM_NCHITTEST below.
             bool nativeFrameless = false;
+
+            // Popup flags (top-level windows only; all default off).
+            // hidden: created without WS_VISIBLE; show later (showNoActivate).
+            // topmost: WS_EX_TOPMOST. noActivate: WS_EX_NOACTIVATE and
+            // WM_MOUSEACTIVATE -> MA_NOACTIVATE, so clicks never take activation.
+            // clickThrough: WS_EX_LAYERED | WS_EX_TRANSPARENT, mouse passes through.
+            bool hidden = false;
+            bool topmost = false;
+            bool noActivate = false;
+            bool clickThrough = false;
         };
 
         enum class Relationship {
@@ -521,6 +531,14 @@ export namespace Rev {
         // move / button-up messages flowing here even when the cursor leaves the
         // client rect (drag continuity beyond the window edge).
         int buttonsDown = 0;
+
+        // Capture held on request with no button down (holdCapture). Independent
+        // of buttonsDown: the button path neither takes nor drops it.
+        bool heldCapture = false;
+
+        // Details::noActivate, answered on WM_MOUSEACTIVATE.
+        bool noActivate = false;
+
         Relationship relationship = Relationship::EmbeddedChild;
 
         // Frameless-but-native-resizable window (no title bar, WS_THICKFRAME kept).
@@ -685,6 +703,7 @@ export namespace Rev {
             this->callback = callback;
             this->relationship = relationship;
             this->nativeFrameless = details.nativeFrameless;
+            this->noActivate = details.noActivate;
 
             // --------------------------------------------------
             // Enable Per-Monitor DPI Awareness once per process
@@ -780,6 +799,12 @@ export namespace Rev {
                 }
             }
 
+            // Popup flags (see Details)
+            if (details.hidden) { style &= ~WS_VISIBLE; }
+            if (details.topmost) { exStyle |= WS_EX_TOPMOST; }
+            if (details.noActivate) { exStyle |= WS_EX_NOACTIVATE; }
+            if (details.clickThrough) { exStyle |= WS_EX_LAYERED | WS_EX_TRANSPARENT; }
+
             // When we ask for a size, the resulting window size includes the top bar, etc.
             // We don't want that
             RECT rect = { 0, 0, details.size.w, details.size.h };
@@ -806,6 +831,12 @@ export namespace Rev {
 
             // Accept files dropped from the shell (WM_DROPFILES; no OLE/COM).
             DragAcceptFiles(handle, TRUE);
+
+            // A layered window is invisible until its attributes are set: fully
+            // opaque, so clickThrough changes hit testing only.
+            if (details.clickThrough) {
+                SetLayeredWindowAttributes(handle, 0, 255, LWA_ALPHA);
+            }
 
             // Some style paths finish non-client initialization after
             // CreateWindowExW returns; make the requested caption explicit once
@@ -838,6 +869,43 @@ export namespace Rev {
             ShowWindow(handle, SW_SHOW);
             UpdateWindow(handle);
             SetForegroundWindow(handle);
+        }
+
+        // Show without activating or taking focus, at the rect already set (a
+        // window created with Details::hidden and placed with setRect). Paints
+        // synchronously so the first visible frame is the laid-out content.
+        void showNoActivate() {
+
+            if (!handle) { return; }
+
+            ShowWindow(handle, SW_SHOWNOACTIVATE);
+            UpdateWindow(handle);
+        }
+
+        // Hold mouse capture with no button down: every mouse message on the
+        // desktop comes here (positions in screen px, as always) until
+        // releaseHeldCapture, or until the OS takes capture away, which notifies
+        // WinEvent::HeldCaptureLost. Button presses meanwhile neither re-take nor
+        // drop it.
+        void holdCapture() {
+
+            if (!handle) { return; }
+
+            heldCapture = true;
+            SetCapture(handle);
+        }
+
+        // Cleared before ReleaseCapture, so our own release notifies nothing.
+        // A held button keeps its capture until its release (buttonsDown path).
+        void releaseHeldCapture() {
+
+            if (!heldCapture) { return; }
+
+            heldCapture = false;
+
+            if (buttonsDown == 0 && GetCapture() == handle) {
+                ReleaseCapture();
+            }
         }
 
         // A disabled window receives no mouse or keyboard input (Rev::Modal's owner).
@@ -1387,7 +1455,7 @@ export namespace Rev {
         // first button down so the matching up + any drag-out moves still arrive.
         void onButtonDown(HWND h, int button, LPARAM lp) {
 
-            if (buttonsDown++ == 0) {
+            if (buttonsDown++ == 0 && !heldCapture) {
                 SetCapture(h);
             }
 
@@ -1407,7 +1475,7 @@ export namespace Rev {
             // Release only once the last held button comes up. Our own
             // ReleaseCapture posts WM_CAPTURECHANGED, but by then buttonsDown is
             // already 0, so the handler there treats it as a no-op.
-            if (buttonsDown > 0 && --buttonsDown == 0) {
+            if (buttonsDown > 0 && --buttonsDown == 0 && !heldCapture) {
                 ReleaseCapture();
             }
         }
@@ -1851,7 +1919,9 @@ export namespace Rev {
 
                 // Mouse up
                 case (WM_LBUTTONUP): { self->onButtonUp(h, 0, lp); return 0; }
-                case (WM_RBUTTONUP): { self->onButtonUp(h, 1, lp); return 0; }
+                // Default processing after the release is what sends WM_CONTEXTMENU
+                // (it does nothing else for a client-area right button up).
+                case (WM_RBUTTONUP): { self->onButtonUp(h, 1, lp); return DefWindowProcW(h, msg, wp, lp); }
                 case (WM_MBUTTONUP): { self->onButtonUp(h, 2, lp); return 0; }
 
                 // Mouse down
@@ -1875,6 +1945,36 @@ export namespace Rev {
                         self->buttonsDown = 0;
                         self->notifyEvent({ WinEvent::Type::CaptureLost });
                     }
+
+                    // Held capture (holdCapture) taken away by the OS or another
+                    // window. Our own releaseHeldCapture clears the flag first.
+                    if (self && self->heldCapture) {
+                        self->heldCapture = false;
+                        self->notifyEvent({ WinEvent::Type::HeldCaptureLost });
+                    }
+
+                    return 0;
+                }
+
+                // Details::noActivate: a click does not activate this window.
+                case (WM_MOUSEACTIVATE): {
+                    if (self && self->noActivate) { return MA_NOACTIVATE; }
+                    break;
+                }
+
+                // Context menu request, sent by DefWindowProc after the right
+                // button up (see WM_RBUTTONUP) or from the keyboard (Shift+F10,
+                // Menu key), where lParam is (-1,-1). Screen px in c/d; a = 1 for
+                // the keyboard form, whose c/d is then the cursor position.
+                case (WM_CONTEXTMENU): {
+
+                    if (!self) { break; }
+
+                    POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+                    const bool keyboard = (pt.x == -1 && pt.y == -1);
+                    if (keyboard) { GetCursorPos(&pt); }
+
+                    self->notifyEvent({ WinEvent::Type::ContextMenu, keyboard ? 1u : 0u, 0, pt.x, pt.y });
 
                     return 0;
                 }

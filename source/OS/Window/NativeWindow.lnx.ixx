@@ -367,6 +367,12 @@ export namespace Rev {
             (void)enabled;
         }
 
+        // Popup API: not yet implemented on X11 (Windows only).
+        bool heldCapture = false;
+        void showNoActivate() { show(); }
+        void holdCapture() {}
+        void releaseHeldCapture() {}
+
         void setPos(int x, int y) {
             posX = x;
             posY = y;

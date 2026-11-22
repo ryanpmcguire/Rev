@@ -198,6 +198,17 @@ export namespace Rev::Element {
 
         DroppedFiles file;
 
+        // A context menu request (read only in contextMenuRequested). pos is window-local
+        // logical, screenPos physical px. keyboard: Shift+F10 / Menu key, where
+        // pos is the cursor if inside the window, else the window's origin.
+        struct ContextMenuRequest {
+            Pos pos;
+            Pos screenPos;
+            bool keyboard = false;
+        };
+
+        ContextMenuRequest menu;
+
         bool propagate = true;
         bool causedRefresh = false;
         uint64_t firstTime = 0; uint64_t time = 0;

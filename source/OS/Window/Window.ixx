@@ -73,6 +73,13 @@ export namespace Rev {
             bool minimizeButton = true;
             bool maximizeButton = true;
 
+            // Popup flags (see NativeWindow::Details). hidden: show later with
+            // showNoActivate after placing with setRect.
+            bool hidden = false;
+            bool topmost = false;
+            bool noActivate = false;
+            bool clickThrough = false;
+
             std::string display = "";
 
             NativeWindow::Size nativeSize() const {
@@ -94,7 +101,11 @@ export namespace Rev {
                     .closeButton = closeButton,
                     .minimizeButton = minimizeButton,
                     .maximizeButton = maximizeButton,
-                    .nativeFrameless = nativeFrameless
+                    .nativeFrameless = nativeFrameless,
+                    .hidden = hidden,
+                    .topmost = topmost,
+                    .noActivate = noActivate,
+                    .clickThrough = clickThrough
                 };
             }
         };
@@ -693,6 +704,29 @@ export namespace Rev {
             show();
         }
 
+        // Show without activation or focus (a Details::hidden window, placed
+        // with setRect first). The owner keeps activation and keyboard.
+        void showNoActivate() {
+            if (window) { window->showNoActivate(); }
+        }
+
+        // Hold mouse capture with no button down: every mouse message on the
+        // desktop reaches this window's normal dispatch (root mouseDown/Up/Move
+        // run for every message; e.mouse.screenPos is the screen position, and
+        // e.mouse.pos lies outside the root when the pointer is outside). Ends
+        // with releaseHeldCapture, or when the OS takes it: onHeldCaptureLost.
+        void holdCapture() {
+            if (window) { window->holdCapture(); }
+        }
+
+        void releaseHeldCapture() {
+            if (window) { window->releaseHeldCapture(); }
+        }
+
+        bool holdsCapture() const {
+            return window && window->heldCapture;
+        }
+
         // Hide (iconify) window
         void minimize() {
 
@@ -885,6 +919,8 @@ export namespace Rev {
                 case (WinEvent::Keyboard): { this->event.inputUs = event.inputUs; this->onKeyboard(event.a, event.b); break; }
                 case (WinEvent::Character): { this->onCharacter(event.a); break; }
                 case (WinEvent::FileDrop): { this->onFileDropped(event); break; }
+                case (WinEvent::ContextMenu): { this->onContextMenuRequest(event); break; }
+                case (WinEvent::HeldCaptureLost): { this->onHeldCaptureLost(); break; }
                 case (WinEvent::Null):
                 case (WinEvent::Clear): { break; }
             }
@@ -1013,8 +1049,42 @@ export namespace Rev {
             refresh(this->event);
         }
 
+        // Context menu request (self-contained like file drop: own Event copy,
+        // the same hit chain, no targetFlags or input state touched). The
+        // keyboard form targets the element under the cursor when the cursor is
+        // inside this window, else this window alone.
+        void onContextMenuRequest(WinEvent& winEvent) {
+
+            Event request = this->event;
+            request.menu.screenPos = { (float)winEvent.c, (float)winEvent.d };
+            request.menu.pos = screenToLocal((float)winEvent.c, (float)winEvent.d);
+            request.menu.keyboard = winEvent.a != 0;
+            request.propagate = true;
+
+            std::vector<Element*> chain;
+
+            if (request.menu.keyboard && !this->contains(request.menu.pos)) {
+                request.menu.pos = { 0, 0 };
+                chain.push_back(this);
+            }
+            else {
+                chain = fileHitChain(request.menu.pos);
+            }
+
+            for (Element* element : chain) {
+                element->contextMenuRequested(request);
+                if (!request.propagate) { break; }
+            }
+
+            refresh(this->event);
+        }
+
         // Overridable callbacks
         //--------------------------------------------------
+
+        // Held capture (holdCapture) was taken away by the OS or another window.
+        virtual void onHeldCaptureLost() {
+        }
 
         virtual void onOpen() {
             //dbg("[Window] Open");

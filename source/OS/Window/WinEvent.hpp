@@ -18,7 +18,9 @@ struct WinEvent {
         Scale, Clear, Paint,
         MouseButton, MouseMove, MouseWheel, CaptureLost,
         FileDrop,
-        Keyboard, Character
+        Keyboard, Character,
+        ContextMenu,      // a = 1 keyboard form; c, d = screen px
+        HeldCaptureLost   // capture taken from a holdCapture window
     };
 
     Type type;

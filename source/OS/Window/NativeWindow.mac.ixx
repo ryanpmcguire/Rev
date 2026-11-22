@@ -110,6 +110,12 @@ export namespace Rev {
         // Not yet implemented on macOS: the owner stays interactive.
         void setEnabled(bool enabled) { (void)enabled; }
 
+        // Popup API: not yet implemented on macOS (Windows only).
+        bool heldCapture = false;
+        void showNoActivate() {}
+        void holdCapture() {}
+        void releaseHeldCapture() {}
+
         void swapBuffers() {
             this->dirty = false;
             flushPendingInvalidate();
