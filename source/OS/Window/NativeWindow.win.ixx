@@ -1363,6 +1363,8 @@ export namespace Rev {
         bool hasLastMovePoint = false;
         WinMovePoint foldedPoints[MovePointsMax] {};
 
+        bool trackingLeave = false;   // TME_LEAVE armed; Windows disarms it after each WM_MOUSELEAVE
+
         // Fills foldedPoints with the positions the OS kept between the last
         // delivered move and `current` (screen px), oldest first; returns how
         // many. Fails soft: any error yields 0, i.e. one point per message.
@@ -1859,6 +1861,11 @@ export namespace Rev {
                 // When the mouse moves
                 case (WM_MOUSEMOVE): {
 
+                    if (!self->trackingLeave) {
+                        TRACKMOUSEEVENT tme { sizeof(tme), TME_LEAVE, h, 0 };
+                        self->trackingLeave = TrackMouseEvent(&tme) != FALSE;
+                    }
+
                     POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
                     ClientToScreen(h, &pt);
 
@@ -1868,6 +1875,21 @@ export namespace Rev {
 
                     WinEvent event { WinEvent::Type::MouseMove, 0, 0, pt.x, pt.y };
                     event.data = folded.count ? &folded : nullptr;
+                    self->notifyEvent(event);
+
+                    return 0;
+                }
+
+                // The cursor left the client area: report where it really is, so
+                // the ordinary hit pass finds nothing hit and unhovers the tree.
+                case (WM_MOUSELEAVE): {
+
+                    self->trackingLeave = false;
+
+                    POINT pt;
+                    GetCursorPos(&pt);
+
+                    WinEvent event { WinEvent::Type::MouseMove, 0, 0, pt.x, pt.y };
                     self->notifyEvent(event);
 
                     return 0;
