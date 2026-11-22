@@ -1175,6 +1175,22 @@ export namespace Rev {
             InvalidateRect(handle, nullptr, FALSE);
         }
 
+        // Input never starves frames (Evidence 13). Windows synthesizes WM_PAINT
+        // only when no other message is queued, so a burst of input (a flung
+        // wheel) holds an invalidated window's frame until the burst ends. The
+        // Application loop calls this between messages: a frame pending for at
+        // least one frame interval (1/maxFrameRate) is painted now, through
+        // UpdateWindow, which sends WM_PAINT directly. Uncapped windows have no
+        // interval and keep the OS's order.
+        void paintIfOverdue() {
+            if (!dirty || maxFrameRate <= 0 || !handle || inSizeMove || frameTimerArmed) { return; }
+            LARGE_INTEGER now, freq;
+            QueryPerformanceCounter(&now);
+            QueryPerformanceFrequency(&freq);
+            if (now.QuadPart - lastPaintBegan < freq.QuadPart / maxFrameRate) { return; }
+            UpdateWindow(handle);
+        }
+
         // Worker threads ask the window thread to invalidate.  They never touch
         // the window's paint state directly.
         void requestFrameFromWorker() {

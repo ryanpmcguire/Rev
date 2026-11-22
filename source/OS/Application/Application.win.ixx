@@ -21,6 +21,11 @@ export namespace Rev {
 
         std::vector<void*> windows;
 
+        // true: a capped window whose frame has waited a full frame interval
+        // is painted between input messages (Evidence 13). false: today's
+        // behaviour, WM_PAINT only when the queue is empty.
+        bool paintOverdueFrames = true;
+
         Application() { Rev::Core::PromiseManager::instance().attachMainThread(); }
 
         ~Application() {}
@@ -97,6 +102,15 @@ export namespace Rev {
                     DispatchMessage(&msg);
 
                     pumpProcessDue();
+
+                    // Input never starves frames (Evidence 13). Switch off for
+                    // the OS order: WM_PAINT only once the queue is empty.
+                    if (paintOverdueFrames) {
+                        for (void* p : windows) {
+                            Window* w = static_cast<Window*>(p);
+                            if (w->window && !w->shouldClose) { w->window->paintIfOverdue(); }
+                        }
+                    }
 
                     for (auto it = windows.begin(); it != windows.end();) {
                         Window* w = static_cast<Window*>(*it);
