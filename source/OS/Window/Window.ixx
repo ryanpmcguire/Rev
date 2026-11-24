@@ -6,6 +6,8 @@ module;
 #include <string>
 #include <codecvt>
 #include <locale>
+#include <cstdio>
+#include <typeinfo>
 #include <dbg.hpp>
 
 #include "WinEvent.hpp"
@@ -547,6 +549,8 @@ export namespace Rev {
             }
         }
 
+        long verifyFrame = 0; // VERIFIER (debug): primitives queue
+
         void draw(Event& e) override {
 
             //dbg("Drawing");
@@ -557,6 +561,9 @@ export namespace Rev {
 
             // Reset before
             event.resetBeforeDispatch();
+            // Everything refreshed since the last frame needs its primitives
+            // recomputed. Keep the list in shared so ~Element can remove itself.
+            for (Element* element : shared->dirty.refresh) { shared->dirty.primitives.push_back(element); }
             shared->dirty.refresh.clear();
             shared->stencilStack.clear();
 
@@ -618,17 +625,63 @@ export namespace Rev {
             // Skip the entire flex pipeline when nothing this frame could have
             // changed geometry; last frame's resolved rects/sizes are reused.
 
+            // Refreshes raised during this frame (restyle, animate) join the queue.
+            std::vector<Element*>& primitives = shared->dirty.primitives;
+            for (Element* element : shared->dirty.refresh) { primitives.push_back(element); }
+            shared->dirty.refresh.clear();
+
+            bool relaid = shared->layoutDirty;
             if (shared->layoutDirty) {
                 this->calcFlexLayouts();
                 shared->layoutDirty = false;
             }
 
-            for (Element* element : topDown) {
+            if (relaid) {
+                // Rects may have moved anywhere: the full walk.
+                for (Element* element : topDown) {
 
-                if (element->resolved.hidden) { continue; }
+                    if (element->resolved.hidden) { continue; }
 
-                element->computePrimitives(e);
+                    element->computePrimitives(e);
+                }
+                Probe::primitivesPass(true, long(topDown.size())); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
             }
+            else {
+                // Only the queued elements. Duplicates are skipped by the
+                // per-element gates. Indexed: a refresh raised inside
+                // computePrimitives goes to dirty.refresh, not this list.
+                for (size_t i = 0; i < primitives.size(); i++) {
+
+                    Element* element = primitives[i];
+                    if (element->resolved.hidden) { continue; }
+
+                    element->computePrimitives(e);
+                }
+                Probe::primitivesPass(false, long(primitives.size())); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
+
+#ifndef NDEBUG
+                // VERIFIER (debug): primitives queue. Every 60 frames, walk the
+                // tree as well and name any element whose primitives rebuild
+                // although it was not queued.
+                verifyFrame++;
+                if (verifyFrame % 60 == 0) {
+                    for (Element* element : topDown) {
+
+                        if (element->resolved.hidden) { continue; }
+                        if (std::find(primitives.begin(), primitives.end(), element) != primitives.end()) { continue; }
+
+                        long before = Probe::counters.textBuilt + Probe::counters.boxBuilt;
+                        element->computePrimitives(e);
+                        long after = Probe::counters.textBuilt + Probe::counters.boxBuilt;
+                        if (after != before) {
+                            std::printf("[PrimitivesVerify] stale, not queued: %s\n", Probe::label(element->name, typeid(*element).name()).c_str());
+                        }
+                    }
+                    std::fflush(stdout);
+                }
+#endif
+            }
+            primitives.clear();
 
             //raphics::Canvas& canvas = *shared->canvas;
             std::vector<Element*>& stencilStack = shared->stencilStack;

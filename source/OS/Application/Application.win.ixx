@@ -52,6 +52,16 @@ export namespace Rev {
                 ~TimerResolution() { timeEndPeriod(1); }
             } timerResolution;
 
+            // Frame pacing wakes on a high-resolution timer, sub-millisecond;
+            // without one it falls back to the millisecond timeout.
+            struct PacingTimer {
+                HANDLE handle = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+                ~PacingTimer() { if (handle) { CloseHandle(handle); } }
+            } pacingTimer;
+
+            LARGE_INTEGER frequency;
+            QueryPerformanceFrequency(&frequency);
+
             MSG msg = { 0 };
 
             while (!windows.empty()) {
@@ -66,13 +76,55 @@ export namespace Rev {
                     timeout = static_cast<DWORD>(clamped);
                 }
 
+                // The earliest wanted frame across windows (0 = none).
+                LONGLONG deadline = 0;
+                for (void* entry : windows) {
+                    Window* w = static_cast<Window*>(entry);
+                    if (w->window && w->window->frameDeadline != 0
+                        && (deadline == 0 || w->window->frameDeadline < deadline)) {
+                        deadline = w->window->frameDeadline;
+                    }
+                }
+
+                bool timerArmed = false;
+
+                if (deadline != 0) {
+
+                    LARGE_INTEGER now;
+                    QueryPerformanceCounter(&now);
+                    const LONGLONG remaining = std::max<LONGLONG>(0, deadline - now.QuadPart);
+
+                    if (pacingTimer.handle) {
+                        // Relative due time in 100 ns units (negative = relative).
+                        LARGE_INTEGER due;
+                        due.QuadPart = -std::max<LONGLONG>(1, remaining * 10000000 / frequency.QuadPart);
+                        timerArmed = SetWaitableTimer(pacingTimer.handle, &due, 0, nullptr, nullptr, FALSE) != 0;
+                    }
+
+                    if (!timerArmed) {
+                        const DWORD remainingMs = static_cast<DWORD>((remaining * 1000 + frequency.QuadPart - 1) / frequency.QuadPart);
+                        timeout = std::min(timeout, remainingMs);
+                    }
+                }
+
                 MsgWaitForMultipleObjects(
-                    0,
-                    nullptr,
+                    timerArmed ? 1 : 0,
+                    timerArmed ? &pacingTimer.handle : nullptr,
                     FALSE,
                     timeout,
                     QS_ALLINPUT
                 );
+
+                if (timerArmed) { CancelWaitableTimer(pacingTimer.handle); }
+
+                // Release every window whose frame is due; its WM_PAINT is
+                // dispatched in the Peek loop below.
+                LARGE_INTEGER woke;
+                QueryPerformanceCounter(&woke);
+                for (void* entry : windows) {
+                    Window* w = static_cast<Window*>(entry);
+                    if (w->window) { w->window->releaseDueFrame(woke.QuadPart); }
+                }
 
                 pumpProcessDue();
 

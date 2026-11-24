@@ -46,6 +46,9 @@ export namespace Rev::Element {
                 std::vector<Element*> refresh;
                 std::vector<Element*> restyle;
                 std::vector<Element*> animate;
+                // Elements whose primitives must be recomputed: everything
+                // refreshed since the last frame, consumed by Window::draw.
+                std::vector<Element*> primitives;
             };
 
             DirtyElements dirty;
@@ -158,6 +161,7 @@ export namespace Rev::Element {
                 removeSelf(shared->dirty.refresh);
                 removeSelf(shared->dirty.restyle);
                 removeSelf(shared->dirty.animate);
+                removeSelf(shared->dirty.primitives);
                 removeSelf(shared->stencilStack);
 
                 // Don't leave a dangling focused-text pointer if a focused input
@@ -297,7 +301,11 @@ export namespace Rev::Element {
 
             // Accumulate opacity: own opacity scaled by the parent's effective
             // opacity, so it compounds down the tree just like depth.
+            // A cascaded opacity change reaches primitives (Box reads it) without
+            // a refresh of this element, so queue it here.
+            float wasOpacity = resolved.opacity;
             resolved.opacity = parent->resolved.opacity * resolved.style.opacity.val;
+            if (shared && resolved.opacity != wasOpacity) { shared->dirty.primitives.push_back(this); }
 
             if (resolved.hidden) {
                 return;

@@ -14,6 +14,7 @@ module;
 #include <unordered_map>
 #include <vector>
 #include <string>
+#include <algorithm>
 
 // Win32
 #include <windowsx.h>
@@ -22,6 +23,8 @@ module;
 #include <setupapi.h>
 #include <devguid.h>
 #include <regstr.h>
+#include <dwmapi.h>
+#pragma comment(lib, "dwmapi.lib")
 
 // Misc
 #include <glew/glew.h>
@@ -32,6 +35,7 @@ module;
 export module Rev.NativeWindow;
 
 import Rev.Appearance;
+import Rev.Core.Probe;
 
 export namespace Rev {
 
@@ -1096,6 +1100,13 @@ export namespace Rev {
                 return;
             }
 
+            // Paced: only mark the frame as wanted; the application loop
+            // releases it just before the next vblank (releaseDueFrame).
+            if (composedPacing && !inSizeMove) {
+                if (frameDeadline == 0) { frameDeadline = scheduleFrame(); }
+                return;
+            }
+
             dirty = true;
 
             InvalidateRect(handle, nullptr, FALSE);
@@ -1130,6 +1141,11 @@ export namespace Rev {
             if (!invalidatePending) { return; }
 
             invalidatePending = false;
+
+            if (composedPacing && !inSizeMove) {
+                if (frameDeadline == 0) { frameDeadline = scheduleFrame(); }
+                return;
+            }
 
             InvalidateRect(handle, nullptr, FALSE);
         }
@@ -1489,9 +1505,25 @@ export namespace Rev {
                     return 0;
                 }
 
+                // The OS modal size/move loop blocks the application loop, so a
+                // paced frame would starve: draw at once while inside it.
+                case (WM_ENTERSIZEMOVE): {
+                    self->inSizeMove = true;
+                    if (self->frameDeadline != 0) { self->releaseDueFrame(self->frameDeadline); }
+                    break;
+                }
+
+                case (WM_EXITSIZEMOVE): {
+                    self->inSizeMove = false;
+                    break;
+                }
+
                 case (WM_PAINT): {
 
                     self->dirty = true;
+
+                    LARGE_INTEGER paintStart;
+                    QueryPerformanceCounter(&paintStart);
 
                     PAINTSTRUCT ps;
                     HDC dc = BeginPaint(h, &ps);
@@ -1515,6 +1547,12 @@ export namespace Rev {
                     }
 
                     EndPaint(h, &ps);
+
+                    LARGE_INTEGER paintEnd;
+                    QueryPerformanceCounter(&paintEnd);
+                    self->frameCosts[self->frameCostNext] = paintEnd.QuadPart - paintStart.QuadPart;
+                    self->frameCostNext = (self->frameCostNext + 1) % PacingWindow;
+                    self->frameCostCount = std::min(self->frameCostCount + 1, PacingWindow);
 
                     self->dirty = false;
                     self->flushPendingInvalidate();
@@ -1644,12 +1682,111 @@ export namespace Rev {
         typedef BOOL  (WINAPI *PFNWGLSWAPINTERVALEXTPROC)(int);
         typedef const char* (WINAPI *PFNWGLGETEXTENSIONSSTRINGEXTPROC)(void);
 
-        // Swap interval: 0 = off (default), 1 = vsync, -1 = adaptive (tears only when late)
+        // Swap interval as asked: 0 = off (default), nonzero = paced to the display.
         int swapInterval = 0;
+
+        // Just-in-time pacing (the user approved, 2026-11-23). The driver swap
+        // never waits (interval 0): with a driver swap interval the GL driver
+        // waits for vblank by spinning, about 60% of the main thread (measured
+        // 2026-11-23). Instead a frame request only sets frameDeadline, and the
+        // application loop releases the frame (releaseDueFrame) at the last
+        // moment before the next vblank that still fits its measured cost. Input
+        // is handled the moment it arrives; only drawing waits. With composition
+        // off there is no pacing at all (the user's ruling: no vsync fallback).
+        bool composedPacing = false;
+
+        // QPC at which the wanted frame is released; 0 = no frame wanted.
+        LONGLONG frameDeadline = 0;
+
+        // Inside the OS modal size/move loop, which blocks the application loop.
+        bool inSizeMove = false;
+
+        // The vblank the last scheduled frame targets: one frame per vblank.
+        LONGLONG targetVblank = 0;
+
+        // Recent measured costs (QPC ticks): WM_PAINT draw + present, and our
+        // own wake-up lateness past the deadline. Only the window size is chosen.
+        static constexpr int PacingWindow = 60;
+        LONGLONG frameCosts[PacingWindow] = {};
+        int frameCostCount = 0;
+        int frameCostNext = 0;
+        LONGLONG wakeLateness[PacingWindow] = {};
+        int wakeLatenessCount = 0;
+        int wakeLatenessNext = 0;
+
+        // The p-th percentile (0..100) of the first count samples, 0 if none.
+        static LONGLONG percentile(const LONGLONG* samples, int count, int p) {
+            if (count == 0) { return 0; }
+            LONGLONG sorted[PacingWindow];
+            std::copy(samples, samples + count, sorted);
+            const int index = std::min(count - 1, (count * p) / 100);
+            std::nth_element(sorted, sorted + index, sorted + count);
+            return sorted[index];
+        }
+
+        // The release time for a newly wanted frame: the next vblank that both
+        // follows the last targeted one and leaves room for the measured cost
+        // and wake margin, minus that cost and margin. Never before now. With
+        // no composition timing, now (draw at once).
+        LONGLONG scheduleFrame() {
+
+            LARGE_INTEGER now;
+            QueryPerformanceCounter(&now);
+
+            DWM_TIMING_INFO timing = {};
+            timing.cbSize = sizeof(timing);
+            if (FAILED(DwmGetCompositionTimingInfo(nullptr, &timing)) || timing.qpcRefreshPeriod == 0) {
+                return now.QuadPart;
+            }
+
+            const LONGLONG period = static_cast<LONGLONG>(timing.qpcRefreshPeriod);
+            const LONGLONG lead = percentile(frameCosts, frameCostCount, 90)
+                + percentile(wakeLateness, wakeLatenessCount, 90);
+
+            LONGLONG vblank = static_cast<LONGLONG>(timing.qpcVBlank);
+            if (vblank <= now.QuadPart + lead) {
+                vblank += ((now.QuadPart + lead - vblank) / period + 1) * period;
+            }
+            if (vblank <= targetVblank) {
+                vblank += ((targetVblank - vblank) / period + 1) * period;
+            }
+            targetVblank = vblank;
+
+            return std::max(now.QuadPart, vblank - lead);
+        }
+
+        // Release the wanted frame if its deadline has passed: invalidate so its
+        // WM_PAINT is dispatched in the loop's next Peek.
+        void releaseDueFrame(LONGLONG now) {
+
+            if (frameDeadline == 0 || now < frameDeadline) { return; }
+
+            const LONGLONG late = now - frameDeadline;
+            wakeLateness[wakeLatenessNext] = late;
+            wakeLatenessNext = (wakeLatenessNext + 1) % PacingWindow;
+            wakeLatenessCount = std::min(wakeLatenessCount + 1, PacingWindow);
+
+            // PROBE (temporary, 2026-11-23): late = released too late for the
+            // targeted vblank at the measured p90 cost.
+            LARGE_INTEGER frequency;
+            QueryPerformanceFrequency(&frequency);
+            const LONGLONG p50 = percentile(frameCosts, frameCostCount, 50);
+            const LONGLONG p90 = percentile(frameCosts, frameCostCount, 90);
+            Rev::Probe::paced(now + p90 > targetVblank,
+                long(p50 * 1000000 / frequency.QuadPart),
+                long(p90 * 1000000 / frequency.QuadPart));
+
+            frameDeadline = 0;
+            dirty = true;
+            InvalidateRect(handle, nullptr, FALSE);
+        }
 
         void setSwapInterval(int interval) {
 
             swapInterval = interval;
+
+            BOOL composed = FALSE;
+            composedPacing = swapInterval != 0 && SUCCEEDED(DwmIsCompositionEnabled(&composed)) && composed;
 
             if (!hglrc || wglGetCurrentContext() != hglrc) {
                 return;
@@ -1660,17 +1797,7 @@ export namespace Rev {
                 return;
             }
 
-            int applied = swapInterval;
-            if (applied < 0) {
-                // Adaptive needs WGL_EXT_swap_control_tear; otherwise plain vsync
-                auto wglGetExtensionsStringEXT = (PFNWGLGETEXTENSIONSSTRINGEXTPROC)wglGetProcAddress("wglGetExtensionsStringEXT");
-                const char* extensions = wglGetExtensionsStringEXT ? wglGetExtensionsStringEXT() : nullptr;
-                if (!extensions || std::string(extensions).find("WGL_EXT_swap_control_tear") == std::string::npos) {
-                    applied = 1;
-                }
-            }
-
-            wglSwapIntervalEXT(applied);
+            wglSwapIntervalEXT(0);
         }
 
         static ATOM registerDummyClass(HINSTANCE inst, LPCWSTR name, WNDPROC wndproc) {
@@ -1907,6 +2034,14 @@ export namespace Rev {
                 throw std::runtime_error("[NativeWindow] Invalid GL context");
             }
 
+            // Already current: wglMakeCurrent is never a no-op for the driver (it
+            // flushes and syncs, measured at ~27% of a core at 180 fps), so it is
+            // only ever called when the context actually has to change.
+            if (isContextCurrent()) {
+                currentWindow = this;
+                return;
+            }
+
             if (!wglMakeCurrent(hdc, hglrc)) {
                 throw std::runtime_error("[NativeWindow] wglMakeCurrent failed");
             }
@@ -1926,6 +2061,12 @@ export namespace Rev {
 
             if (!hdc) {
                 return false;
+            }
+
+            // Already current: skip the driver call (see makeContextCurrent).
+            if (isContextCurrent()) {
+                currentWindow = this;
+                return true;
             }
 
             if (wglMakeCurrent(hdc, hglrc)) {

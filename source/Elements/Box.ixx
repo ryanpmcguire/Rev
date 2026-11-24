@@ -9,6 +9,7 @@ export module Rev.Element.Box;
 import Rev.Core.Rect;
 import Rev.Core.Color;
 import Rev.Core.RevisionFlag;
+import Rev.Core.Probe; // VERIFIER (debug): primitives queue
 
 import Rev.Element;
 import Rev.Element.Event;
@@ -63,6 +64,7 @@ export namespace Rev::Element {
             }
 
             prevRect = rect;
+            Probe::boxPrimitives(); // VERIFIER (debug): primitives queue
 
             Style& styleRef = resolved.style;
             Rectangle::Data& data = *rectangle->data;

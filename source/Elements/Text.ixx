@@ -58,9 +58,9 @@ export namespace Rev::Element {
         float fontSize = 12.0f;
         Font* font = nullptr;
 
-        float width, height;
-        float minWidth, minHeight;
-        float maxWidth, maxHeight;
+        float width = 0, height = 0;
+        float minWidth = 0, minHeight = 0;
+        float maxWidth = 0, maxHeight = 0;
         // Retain wrapping and glyph geometry across unrelated redraws (video,
         // telemetry, hover elsewhere). Each cache has independent input keys.
         bool layoutCached = false, glyphsCached = false;
@@ -77,6 +77,8 @@ export namespace Rev::Element {
         // Paint inputs last written to the primitives (transitions move them without a style revision).
         Core::Color paintColor;
         float paintOpacity = -1;
+        // resolveStyle defaulted size.width to Grow (wrapping text, no author width).
+        bool widthGrowDefault = false;
 
         // Create
         Text(Element* parent, std::string content = "Hello World", StyleList styles = {}) : Box(parent, styles, "Text") {
@@ -542,11 +544,9 @@ export namespace Rev::Element {
             if (contentChanged || editableChanged || selectableChanged) {
                 this->dirty.style = true;
             }
-            // Equal-width substitutions still require new line contents, even
-            // when measured minima and resolved geometry do not change.
-            if (contentChanged) shared->layoutDirty = true;
-            if (contentChanged) { Probe::layoutDirty(Probe::Site::TextContent, name, typeid(*this).name()); } // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
-            
+            // A content change is judged in resolveStyle: re-lined in place when the
+            // outputs the parent reads (min, max, height) are unchanged, else layoutDirty.
+
             Box::computeStyle(e);
         }
 
@@ -555,11 +555,16 @@ export namespace Rev::Element {
 
         void resolveStyle(Event& e) override {
 
+            // Take back last frame's Grow default before the base diffs old against
+            // new, so an unchanged Text does not read as a size change.
+            if (widthGrowDefault) { resolved.style.size.width = Dist(); }
+
             Box::resolveStyle(e);
 
             // Wrapping text fills the width its parent grants (capped at its unwrapped
             // width) and wraps to it. An explicit width is kept.
-            if (!resolved.style.size.width && resolved.style.text.wrap != Wrap::False) { resolved.style.size.width = Grow(); }
+            widthGrowDefault = !resolved.style.size.width && resolved.style.text.wrap != Wrap::False;
+            if (widthGrowDefault) { resolved.style.size.width = Grow(); }
 
             // Decode UTF-8 once: ASCII bytes pass through; a non-ASCII codepoint becomes its
             // Font slot byte (128 + its place in Font::Codepoints), or slot 128 (the box) if absent.
@@ -599,6 +604,7 @@ export namespace Rev::Element {
             // slips past the style-diff gate; raise the flag when they move.
             float prevMinContentWidth = resolved.minContentWidth;
             float prevMinContentHeight = resolved.minContentHeight;
+            float prevMaxWidth = maxWidth;
 
             this->measureText();
 
@@ -615,7 +621,30 @@ export namespace Rev::Element {
                 shared->layoutDirty = true;
                 Probe::layoutDirty(Probe::Site::TextMinContent); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
             }
-            
+
+            // A content edit. The parent reads only min, max and the height at the
+            // granted width (computeLayout). If all three hold at the same wrap width,
+            // re-line in place at the existing rect; otherwise relayout the window.
+            if (shared && layoutContent != strContent) {
+
+                float wrapWidth = resolved.innerWidth > 0.0f ? resolved.innerWidth : resolved.max.innerWidth;
+                bool local = !shared->layoutDirty && layoutCached && layoutFont == font &&
+                    layoutWidth == wrapWidth && layoutWrap == resolved.style.text.wrap && maxWidth == prevMaxWidth;
+
+                if (local) {
+                    float prevHeight = height;
+                    this->layoutText(wrapWidth);
+                    layoutContent = strContent; ++layoutRevision;
+                    local = height == prevHeight;
+                }
+
+                if (local) { Probe::textLocal(); } // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
+                else {
+                    shared->layoutDirty = true;
+                    Probe::layoutDirty(Probe::Site::TextContent, name, typeid(*this).name()); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
+                }
+            }
+
             // If we can edit or select, use text cursor
             if (editable || selectable) {
                 resolved.style.cursor = Cursor::Caret;

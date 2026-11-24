@@ -27,6 +27,11 @@ export namespace Rev::Probe {
         long glyphs = 0;
         long textBuilt = 0, textSkipped = 0;
         long refreshes = 0;
+        long primsQueued = 0, primsWalked = 0;
+        long boxBuilt = 0;
+        long textLocal = 0;
+        long pacedLate = 0, pacedOnTime = 0;
+        long costMedianUs = 0, costP90Us = 0;
         std::map<std::string, long> dirtyBy;
         std::map<std::string, long> refreshBy;
     };
@@ -59,6 +64,10 @@ export namespace Rev::Probe {
     inline void glyphRebuild() { counters.glyphs++; }
     inline void textPrimitives(bool built) { if (built) { counters.textBuilt++; } else { counters.textSkipped++; } }
 
+    inline void boxPrimitives() { counters.boxBuilt++; }
+    inline void textLocal() { counters.textLocal++; }
+    inline void primitivesPass(bool walked, long count) { if (walked) { counters.primsWalked += count; } else { counters.primsQueued += count; } }
+
     inline void refreshEnter(const std::string& name, const char* type) {
         if (refreshDepth == 0) { refreshOrigin = label(name, type); }
         refreshDepth++;
@@ -71,6 +80,13 @@ export namespace Rev::Probe {
         counters.refreshes++;
         if (refreshDepth == 0) { counters.refreshBy["(window)"]++; }
         else { counters.refreshBy[refreshOrigin]++; }
+    }
+
+    // A paced frame was released: late = woke past its deadline.
+    inline void paced(bool late, long medianUs, long p90Us) {
+        if (late) { counters.pacedLate++; } else { counters.pacedOnTime++; }
+        counters.costMedianUs = medianUs;
+        counters.costP90Us = p90Us;
     }
 
     inline std::string top5(const std::map<std::string, long>& by) {
@@ -90,12 +106,15 @@ export namespace Rev::Probe {
         if (now - lastPrint < std::chrono::seconds(1)) { return; }
         lastPrint = now;
 
-        std::printf("[Probe] frames=%ld flex=%ld measure=%ld layoutText=%ld glyphs=%ld textPrims=%ld/%ld(built/skipped) refresh=%ld dirty:",
+        std::printf("[Probe] frames=%ld flex=%ld measure=%ld layoutText=%ld glyphs=%ld textPrims=%ld/%ld(built/skipped) refresh=%ld textLocal=%ld prims=%ld/%ld(queued/walked) dirty:",
             counters.frames, counters.flex, counters.measure, counters.layout, counters.glyphs,
-            counters.textBuilt, counters.textSkipped, counters.refreshes);
+            counters.textBuilt, counters.textSkipped, counters.refreshes, counters.textLocal,
+            counters.primsQueued, counters.primsWalked);
         for (int i = 0; i < int(Site::Count); i++) {
             std::printf(" %s=%ld", siteNames[i], counters.dirty[i]);
         }
+        std::printf(" paced=%ld/%ld(late/onTime) cost=%ld/%ldus(p50/p90)",
+            counters.pacedLate, counters.pacedOnTime, counters.costMedianUs, counters.costP90Us);
         std::printf("\n[Probe] dirtyBy:%s | refreshBy:%s\n", top5(counters.dirtyBy).c_str(), top5(counters.refreshBy).c_str());
         std::fflush(stdout);
 
