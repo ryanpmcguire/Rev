@@ -24,6 +24,7 @@ import Rev.Graphics.Canvas;
 
 import Rev.Core.Resource;
 import Rev.Core.Svg;
+import Rev.Core.Probe; // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
 
 export namespace Rev {
 
@@ -406,6 +407,8 @@ export namespace Rev {
         // Top-level only
         void calcFlexLayouts() {
 
+            Probe::flexLayout(); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
+
             for (Element* element : topDown) { element->resetResolved(); }
 
             this->cascadeStyle();
@@ -505,6 +508,7 @@ export namespace Rev {
 
         void refresh(Event& e) override {
             this->dirty.draw = true;
+            Probe::refreshReached(); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
             requestNextFrame();
         }
 
@@ -549,6 +553,7 @@ export namespace Rev {
 
             Graphics::Canvas& canvas = *shared->canvas;
             canvas.beginFrame();
+            Probe::frame(); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
 
             // Reset before
             event.resetBeforeDispatch();
@@ -602,6 +607,7 @@ export namespace Rev {
                 for (Element* element : animate) {
                     if (element->animatesLayout) {
                         shared->layoutDirty = true;
+                        Probe::layoutDirty(Probe::Site::AnimatesLayout); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
                         break;
                     }
                 }
@@ -932,6 +938,7 @@ export namespace Rev {
 
             // The root box just changed size; the whole tree must re-resolve.
             shared->layoutDirty = true;
+            Probe::layoutDirty(Probe::Site::Resize); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
 
             this->refresh(event);
         }

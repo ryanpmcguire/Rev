@@ -9,10 +9,12 @@ module;
 
 #include <sentinel.hpp>
 #include <dbg.hpp>
+#include <typeinfo> // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
 
 export module Rev.Element;
 
 import Rev.Graphics.Canvas;
+import Rev.Core.Probe; // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
 
 import Rev.Core.Pos;
 import Rev.Core.Rect;
@@ -204,6 +206,7 @@ export namespace Rev::Element {
             children.push_back(child);
 
             if (shared) { shared->layoutDirty = true; }
+            Probe::layoutDirty(Probe::Site::ChildAdd); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
 
             child->refresh(*shared->event);
         }
@@ -212,6 +215,7 @@ export namespace Rev::Element {
             auto it = std::find(children.begin(), children.end(), child);
             if (it != children.end()) { children.erase(it); }
             if (shared) { shared->layoutDirty = true; }
+            Probe::layoutDirty(Probe::Site::ChildRemove); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
         }
 
         void moveChild(
@@ -260,6 +264,7 @@ export namespace Rev::Element {
             }
 
             if (shared) { shared->layoutDirty = true; }
+            Probe::layoutDirty(Probe::Site::ChildMove); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
 
             if (shared && shared->event) {
                 child->refresh(*shared->event);
@@ -416,6 +421,7 @@ export namespace Rev::Element {
             // re-resolves the style but skips the whole flex pass this frame.
             bool layoutChanged = resolved.style.layoutDiffers(old);
             if (shared && layoutChanged) { shared->layoutDirty = true; }
+            if (layoutChanged) { Probe::layoutDirty(Probe::Site::StyleDiff, name, typeid(*this).name()); } // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
 
             // Create transitions if needed
             //--------------------------------------------------
@@ -1699,6 +1705,8 @@ export namespace Rev::Element {
         // When the element refreshes
         virtual void refresh(Event& e) {
 
+            Probe::refreshEnter(name, typeid(*this).name()); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
+
             if (!this->dirty.draw) {
 
                 this->dirty.draw = true;
@@ -1710,6 +1718,8 @@ export namespace Rev::Element {
             if (parent && !parent->dirty.draw) {
                 parent->refresh(e);
             }
+
+            Probe::refreshLeave(); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
         }
 
         // When the element gains focus
@@ -1973,6 +1983,7 @@ export namespace Rev::Element {
 
             // Scrolling shifts the child origin, so rects must be re-resolved.
             if (shared) { shared->layoutDirty = true; }
+            Probe::layoutDirty(Probe::Site::Scroll); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
 
             refresh(e);
             e.propagate = false;

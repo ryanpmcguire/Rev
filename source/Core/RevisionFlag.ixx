@@ -1,13 +1,16 @@
 module;
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 export module Rev.Core.RevisionFlag;
+import Rev.Core.MainDispatch;
 
 export namespace Rev::Core {
 
@@ -25,34 +28,73 @@ export namespace Rev::Core {
             std::function<void()> fn;
         };
 
-        Count count = 0;
+        // THREADING: the count may advance from any thread (inc/set/setCount are
+        // lock-free). Everything else -- targets, callbacks, cursors, registration,
+        // check(), unsubscribe() -- is main-thread only. Connect targets before a
+        // worker starts advancing the source. onUpdate callbacks run on whichever
+        // thread advanced the count; onUpdateMain callbacks always run on the main
+        // thread (posted, coalesced to one pending post per flag, when off-thread).
+        // The count sits on its own cache line so a worker's inc() never false-
+        // shares with the main thread's container reads.
+        alignas(64) std::atomic<Count> count = 0;
         std::vector<RevisionFlag*> targets;
-        std::vector<Callback> callbacks;
+        std::vector<Callback> callbacks;      // synchronous (mutating thread)
+        std::vector<Callback> mainCallbacks;  // main thread
 
         // Hosted read cursors: the count each checking party last saw, keyed by an
-        // arbitrary token (usually the checker's `this`). See check().
+        // arbitrary token (usually the checker's `this`). See check(). Main thread.
         std::unordered_map<void*, Count> cursors;
 
+        // Lifetime token for queued main-thread deliveries (Dispatcher's `active`
+        // mechanism): the destructor clears `alive`, so a post queued before the
+        // flag died does nothing. `posted` coalesces posts.
+        struct Delivery {
+            std::atomic<bool> alive = true;
+            std::atomic<bool> posted = false;
+        };
+        std::shared_ptr<Delivery> delivery = std::make_shared<Delivery>();
+
+        RevisionFlag() = default;
+
+        // Copies carry the count and the graph (as before) but get their own
+        // delivery token; a pending post belongs to the original only.
+        RevisionFlag(const RevisionFlag& other)
+            : count(other.count.load()), targets(other.targets), callbacks(other.callbacks),
+              mainCallbacks(other.mainCallbacks), cursors(other.cursors) {}
+
+        RevisionFlag& operator=(const RevisionFlag& other) {
+            if (this == &other) { return *this; }
+            count = other.count.load();
+            targets = other.targets;
+            callbacks = other.callbacks;
+            mainCallbacks = other.mainCallbacks;
+            cursors = other.cursors;
+            return *this;
+        }
+
+        ~RevisionFlag() { delivery->alive = false; }
+
         [[nodiscard]] Count get() const noexcept {
-            return count;
+            return count.load();
         }
 
         // The single mutation path and the monotonic guard: a value takes effect
-        // only if strictly greater. Also guards propagation to subscribers.
+        // only if strictly greater (CAS loop, safe from any thread). Also guards
+        // propagation to subscribers.
         void setCount(Count value) {
 
-            if (value <= count) { return; }
-
-            count = value;
-            callListeners();
-
-            for (RevisionFlag* flag : targets) {
-                if (flag) { flag->setCount(count); }
+            Count current = count.load();
+            while (value > current) {
+                if (count.compare_exchange_weak(current, value)) {
+                    advanced(value);
+                    return;
+                }
             }
         }
 
-        // Increment helpers -- all funnel through setCount.
-        void inc() { setCount(count + 1); }
+        // Increment helpers. inc/+= are one atomic add, so concurrent increments
+        // are never lost; set funnels through the setCount guard.
+        void inc() { advanced(count.fetch_add(1) + 1); }
         void markDirty() { inc(); }                 // legacy alias
         void set(Count value) { setCount(value); }
 
@@ -60,11 +102,34 @@ export namespace Rev::Core {
         // duplicate its connection graph and callbacks, which is never intended.
         RevisionFlag& operator++() { inc(); return *this; }
         RevisionFlag& operator++(int) { inc(); return *this; }
-        RevisionFlag& operator+=(Count n) { setCount(count + n); return *this; }
+        RevisionFlag& operator+=(Count n) { if (n) { advanced(count.fetch_add(n) + n); } return *this; }
         RevisionFlag& operator=(Count value) { setCount(value); return *this; }
+
+        // The count has just become `value`: notify and propagate.
+        void advanced(Count value) {
+
+            callListeners();
+
+            if (!mainCallbacks.empty()) {
+                if (MainDispatch::instance().isMainThread()) {
+                    callMainListeners();
+                } else if (!delivery->posted.exchange(true)) {
+                    std::shared_ptr<Delivery> token = delivery;
+                    MainDispatch::instance().post([this, token]() {
+                        token->posted = false;
+                        if (token->alive) { callMainListeners(); }
+                    });
+                }
+            }
+
+            for (RevisionFlag* flag : targets) {
+                if (flag) { flag->setCount(value); }
+            }
+        }
 
         // Register a callback; pass `this` as owner to allow later removal.
         // The owner-less overload is for callbacks that outlive nothing.
+        // onUpdate runs on the thread that advanced the count. Main thread only.
         template <typename Func>
         void onUpdate(void* owner, Func&& func) {
             callbacks.push_back({ owner, std::forward<Func>(func) });
@@ -73,6 +138,14 @@ export namespace Rev::Core {
         template <typename Func>
         void onUpdate(Func&& func) {
             callbacks.push_back({ nullptr, std::forward<Func>(func) });
+        }
+
+        // As onUpdate, but always delivered on the main thread. Advances off the
+        // main thread coalesce: one delivery covers every advance since the last.
+        // An owner unsubscribed before delivery is not called. Main thread only.
+        template <typename Func>
+        void onUpdateMain(void* owner, Func&& func) {
+            mainCallbacks.push_back({ owner, std::forward<Func>(func) });
         }
 
         // "Has this advanced since `token` last checked?" A first visit records the
@@ -108,10 +181,25 @@ export namespace Rev::Core {
                 ),
                 callbacks.end()
             );
+
+            mainCallbacks.erase(
+                std::remove_if(
+                    mainCallbacks.begin(),
+                    mainCallbacks.end(),
+                    [owner](const Callback& cb) { return cb.owner == owner; }
+                ),
+                mainCallbacks.end()
+            );
         }
 
         void callListeners() {
             for (auto& cb : callbacks) {
+                if (cb.fn) { cb.fn(); }
+            }
+        }
+
+        void callMainListeners() {
+            for (auto& cb : mainCallbacks) {
                 if (cb.fn) { cb.fn(); }
             }
         }
@@ -139,7 +227,7 @@ export namespace Rev::Core {
         }
 
         operator Count() const noexcept {
-            return count;
+            return count.load();
         }
     };
 

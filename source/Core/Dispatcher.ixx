@@ -11,6 +11,7 @@ module;
 #include <atomic>
 #include <mutex>
 #include <type_traits>
+#include <utility>
 
 export module Rev.Core.Dispatcher;
 import Rev.Core.MainDispatch;
@@ -96,6 +97,10 @@ export namespace Rev::Core {
             bool main = false
         ) {
             std::lock_guard lock(mutex);
+            if (tellDepth > 0) {
+                pendingListen.push_back({ listenerKey, { owner, listener, std::make_shared<std::atomic<bool>>(true), main } });
+                return;
+            }
             auto it = std::find_if(
                 listenerGroups.begin(),
                 listenerGroups.end(),
@@ -160,6 +165,9 @@ export namespace Rev::Core {
             std::lock_guard lock(mutex);
             for (auto& group : listenerGroups) for (auto& listener : group.listeners)
                 if (listener.owner == owner) *listener.active = false;
+            pendingListen.erase(std::remove_if(pendingListen.begin(), pendingListen.end(),
+                [owner](const std::pair<ListenerKey, Listener>& entry) { return entry.second.owner == owner; }),
+                pendingListen.end());
             pendingUnsubscribe.push_back(owner);
         }
 
@@ -180,29 +188,50 @@ export namespace Rev::Core {
         // Tell
         //--------------------------------------------------
 
+        // tell() walks the listener vector by reference, without the lock while callbacks run.
+        // While any tell is walking (tellDepth > 0), listen() queues here and unsubscribe()
+        // only queues, so neither listenerGroups nor any listeners vector is mutated under a
+        // walk, from this thread or another. The outermost next tell() drains both first.
+        size_t tellDepth = 0;
+        std::vector<std::pair<ListenerKey, Listener>> pendingListen;
+
         void tell(ListenerKey tellingKey, EventType& event) {
-            std::vector<Listener> listeners;
+            std::vector<Listener>* listeners = nullptr;
             {
                 std::lock_guard lock(mutex);
-                for (void* owner : pendingUnsubscribe) removeOwner(owner);
-                pendingUnsubscribe.clear();
+                if (tellDepth == 0) {
+                    for (void* owner : pendingUnsubscribe) removeOwner(owner);
+                    pendingUnsubscribe.clear();
+                    std::vector<std::pair<ListenerKey, Listener>> added = std::move(pendingListen);
+                    pendingListen.clear();
+                    for (auto& entry : added) listen(entry.first, entry.second.owner, entry.second.fn, entry.second.main);
+                }
                 auto it = std::find_if(listenerGroups.begin(), listenerGroups.end(),
                     [&](const ListenerGroup& group) { return group.key == tellingKey; });
                 if (it == listenerGroups.end()) return;
-                listeners = it->listeners;
+                listeners = &it->listeners;
+                ++tellDepth;
             }
-            for (const auto& listener : listeners) {
-                if (!*listener.active) continue;
-                if (listener.main) {
-                    if constexpr (std::is_copy_constructible_v<EventType>) {
-                        MainDispatch::instance().post([listener, event]() mutable {
-                            if (*listener.active) listener.fn(event);
-                        });
+            try {
+                for (const Listener& listener : *listeners) {
+                    if (!*listener.active) continue;
+                    if (listener.main) {
+                        if constexpr (std::is_copy_constructible_v<EventType>) {
+                            MainDispatch::instance().post([listener, event]() mutable {
+                                if (*listener.active) listener.fn(event);
+                            });
+                        }
+                    } else {
+                        listener.fn(event);
                     }
-                } else {
-                    listener.fn(event);
                 }
+            } catch (...) {
+                std::lock_guard lock(mutex);
+                --tellDepth;
+                throw;
             }
+            std::lock_guard lock(mutex);
+            --tellDepth;
         }
 
         template<typename Owner>

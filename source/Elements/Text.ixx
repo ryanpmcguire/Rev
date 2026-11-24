@@ -10,8 +10,11 @@ module;
 
 #include <managed.hpp>
 #include <dbg.hpp>
+#include <typeinfo> // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
 
 export module Rev.Element.Text;
+
+import Rev.Core.Probe; // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
 
 import Rev.Appearance;
 import Rev.Element.Event;
@@ -71,6 +74,9 @@ export namespace Rev::Element {
         Rect glyphRect;
         int glyphCursor = 0, glyphSelectStart = 0, glyphSelectEnd = 0;
         bool glyphEditable = false;
+        // Paint inputs last written to the primitives (transitions move them without a style revision).
+        Core::Color paintColor;
+        float paintOpacity = -1;
 
         // Create
         Text(Element* parent, std::string content = "Hello World", StyleList styles = {}) : Box(parent, styles, "Text") {
@@ -539,6 +545,7 @@ export namespace Rev::Element {
             // Equal-width substitutions still require new line contents, even
             // when measured minima and resolved geometry do not change.
             if (contentChanged) shared->layoutDirty = true;
+            if (contentChanged) { Probe::layoutDirty(Probe::Site::TextContent, name, typeid(*this).name()); } // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
             
             Box::computeStyle(e);
         }
@@ -606,6 +613,7 @@ export namespace Rev::Element {
                 resolved.minContentHeight != prevMinContentHeight
             )) {
                 shared->layoutDirty = true;
+                Probe::layoutDirty(Probe::Site::TextMinContent); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
             }
             
             // If we can edit or select, use text cursor
@@ -618,6 +626,8 @@ export namespace Rev::Element {
         //--------------------------------------------------
 
         void measureText() {
+
+            Probe::measureText(); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
 
             struct Tracked {
                 float current = 0;
@@ -704,6 +714,8 @@ export namespace Rev::Element {
 
         // Wrap the content at wrapWidth into text->lines; sets width/height.
         void layoutText(float wrapWidth) {
+
+            Probe::layoutText(); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
 
             // Layout text
             //--------------------------------------------------
@@ -859,14 +871,14 @@ export namespace Rev::Element {
 
         void computePrimitives(Event& e) override {
 
-            // Opacity cascades independently of style revision and geometry.
+            // Paint inputs: opacity cascades and colour transitions advance without a style revision.
+            const Core::Color& color = resolved.style.text.color;
+            bool paintChanged = paintOpacity != resolved.opacity || paintColor.r != color.r ||
+                paintColor.g != color.g || paintColor.b != color.b || paintColor.a != color.a;
+            paintOpacity = resolved.opacity; paintColor = color;
             text->data->opacity = resolved.opacity;
             line->data->opacity = resolved.opacity;
-            // Paint transitions can advance without a new style revision.
-            text->data->color = {
-                resolved.style.text.color.r, resolved.style.text.color.g,
-                resolved.style.text.color.b, resolved.style.text.color.a
-            };
+            text->data->color = { color.r, color.g, color.b, color.a };
             float size = resolved.style.text.size.val;
             if (!size) size = 12.0f;
             bool styleChanged = glyphStyleObserver.changed(styleRev);
@@ -875,7 +887,11 @@ export namespace Rev::Element {
                 glyphFontSize != size || glyphPadLeft != resolved.pad.l.val || glyphPadTop != resolved.pad.t.val ||
                 glyphEditable != bool(editable) || (editable && (glyphCursor != cursor ||
                     glyphSelectStart != selectAnchor || glyphSelectEnd != selectEnd));
+            // Nothing the primitives depend on moved (Box gates on the same styleRev and rect): skip everything.
+            Probe::textPrimitives(changed || paintChanged); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
+            if (!changed && !paintChanged) { return; }
             if (!changed) { Box::computePrimitives(e); return; }
+            Probe::glyphRebuild(); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
             glyphsCached = true; glyphRect = rect; glyphScale = shared->canvas->details.scale;
             glyphFontSize = size; glyphPadLeft = resolved.pad.l.val; glyphPadTop = resolved.pad.t.val;
             glyphLayoutRevision = layoutRevision; glyphEditable = editable;
