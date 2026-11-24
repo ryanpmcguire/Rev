@@ -85,10 +85,15 @@ export namespace Rev::Element {
             // thread that owns the GL context, from Media::Camera::latestFrame().
             // A hidden or empty element requests nothing; once shown, its next
             // computePrimitives pulls latestFrame(), so it resumes cleanly.
+            // signalFrame runs on the main thread, so the element queues itself for
+            // computePrimitives (the primitives queue: only queued elements upload)
+            // and asks the window for a frame.
             source->onFrame(this, [this](Media::Camera::Frame::Event&, const Media::Camera::Frame*) {
                 if (resolved.hidden || rect.w <= 0 || rect.h <= 0) { return; }
+                Event event;
+                this->refresh(event);
                 if (shared && shared->canvas && shared->canvas->window) {
-                    shared->canvas->window->requestFrameFromWorker();
+                    shared->canvas->window->requestFrame();
                 }
             });
             source->acquireFrames(this);

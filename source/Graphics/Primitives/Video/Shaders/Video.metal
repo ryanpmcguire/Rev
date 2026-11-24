@@ -46,6 +46,9 @@ fragment float4 fragment_main(
     sampler videoSampler [[sampler(0)]]) {
 
     float4 color = videoTexture.sample(videoSampler, in.uv);
+    if (data.pixelFormat == 1u) {
+        color = float4(color.rrr, 1.0);
+    }
     if (data.pixelFormat == 5u || data.pixelFormat == 7u) {
         color.rgb = color.bgr;
     }

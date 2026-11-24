@@ -30,6 +30,9 @@ cbuffer Data : register(b1) {
 RevFragment main(RevVaryings input) {
     RevFragment result = (RevFragment)0;
     result.color = videoTexture.Sample(videoTextureSampler, input.fragUV);
+    if (pixelFormat == 1u) {
+        result.color = float4(result.color.rrr, 1.0);
+    }
     if (pixelFormat == 5u || pixelFormat == 7u) {
         result.color.rgb = result.color.bgr;
     }

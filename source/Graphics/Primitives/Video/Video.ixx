@@ -125,13 +125,15 @@ export namespace Rev::Primitives {
 
             data->pixelFormat = static_cast<uint32_t>(format);
 
-            if (!texture || texture->width != width || texture->height != height || texture->channels != 4) {
+            size_t channels = (format == Core::PixelFormat::R8) ? 1 : 4;
+
+            if (!texture || texture->width != width || texture->height != height || texture->channels != channels) {
                 delete texture;
                 texture = new Texture(canvas->context, {
                     .data = const_cast<unsigned char*>(pixels),
                     .width = width,
                     .height = height,
-                    .channels = 4
+                    .channels = channels
                 });
                 return;
             }

@@ -19,6 +19,9 @@ layout(std140, binding = 1) uniform Data {
 
 void main() {
     outColor = texture(videoTexture, fragUV);
+    if (pixelFormat == 1u) {
+        outColor = vec4(outColor.rrr, 1.0);
+    }
     if (pixelFormat == 5u || pixelFormat == 7u) {
         outColor.rgb = outColor.bgr;
     }
