@@ -10,6 +10,7 @@ module;
 #include <shellapi.h>   // DragQueryFileW (CF_HDROP)
 
 #include <stb/StbImage.h>   // implementation compiled once, in Rev.Element.Image
+#include <stb/StbImageWrite.h>   // implementation compiled once, in Rev.OS.Window.Capture
 
 export module Rev.OS.Clipboard;
 
@@ -157,6 +158,63 @@ export namespace Rev::OS {
                 if (auto image = Clipboard::decodeDib(lock.data, lock.size, false)) return image;
         }
         return std::nullopt;
+    }
+
+    // Writes an image (straight RGBA8, top-down) to the system clipboard, replacing its contents.
+    // Sets registered "PNG" (lossless, read first by ReadImage) and CF_DIBV5 (32bpp BI_BITFIELDS,
+    // top-down, straight alpha) for other programs. True when at least one format was set.
+    inline bool WriteImage(const ClipboardImage& image, void* owner = nullptr) {
+        const size_t pixels = (size_t)image.width * image.height;
+        if (image.width <= 0 || image.height <= 0 || image.rgba.size() < pixels * 4) return false;
+
+        auto global = [](const void* bytes, size_t size) -> HGLOBAL {
+            HGLOBAL handle = GlobalAlloc(GMEM_MOVEABLE, size);
+            if (!handle) return nullptr;
+            void* dst = GlobalLock(handle);
+            if (!dst) { GlobalFree(handle); return nullptr; }
+            std::memcpy(dst, bytes, size);
+            GlobalUnlock(handle);
+            return handle;
+        };
+
+        std::vector<uint8_t> png;
+        stbi_write_png_to_func([](void* context, void* data, int size) {
+            auto* out = static_cast<std::vector<uint8_t>*>(context);
+            out->insert(out->end(), static_cast<uint8_t*>(data), static_cast<uint8_t*>(data) + size);
+        }, &png, image.width, image.height, 4, image.rgba.data(), image.width * 4);
+
+        BITMAPV5HEADER header{};
+        header.bV5Size = sizeof(header);
+        header.bV5Width = image.width;
+        header.bV5Height = -image.height;          // top-down
+        header.bV5Planes = 1;
+        header.bV5BitCount = 32;
+        header.bV5Compression = BI_BITFIELDS;
+        header.bV5SizeImage = (DWORD)(pixels * 4);
+        header.bV5RedMask = 0x00FF0000; header.bV5GreenMask = 0x0000FF00;
+        header.bV5BlueMask = 0x000000FF; header.bV5AlphaMask = 0xFF000000;
+        header.bV5CSType = LCS_sRGB;
+        header.bV5Intent = LCS_GM_IMAGES;
+        std::vector<uint8_t> dib(sizeof(header) + pixels * 4);
+        std::memcpy(dib.data(), &header, sizeof(header));
+        uint8_t* bgra = dib.data() + sizeof(header);
+        for (size_t i = 0; i < pixels; ++i) {
+            const uint8_t* p = image.rgba.data() + i * 4;
+            bgra[i * 4 + 0] = p[2]; bgra[i * 4 + 1] = p[1]; bgra[i * 4 + 2] = p[0]; bgra[i * 4 + 3] = p[3];
+        }
+
+        Clipboard::Session session(owner);
+        if (!session.open || !EmptyClipboard()) return false;
+        bool any = false;
+        static const UINT pngFormat = RegisterClipboardFormatW(L"PNG");
+        if (pngFormat && !png.empty())
+            if (HGLOBAL h = global(png.data(), png.size())) {
+                if (SetClipboardData(pngFormat, h)) any = true; else GlobalFree(h);
+            }
+        if (HGLOBAL h = global(dib.data(), dib.size())) {
+            if (SetClipboardData(CF_DIBV5, h)) any = true; else GlobalFree(h);
+        }
+        return any;
     }
 
     // Reads the file paths on the clipboard (CF_HDROP, e.g. files copied in Explorer).

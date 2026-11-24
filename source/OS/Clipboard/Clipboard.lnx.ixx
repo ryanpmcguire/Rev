@@ -22,6 +22,12 @@ export namespace Rev::OS {
         return std::nullopt;
     }
 
+    // TODO: write the image to the platform clipboard (PNG).
+    inline bool WriteImage(const ClipboardImage& image, void* owner = nullptr) {
+        (void)image; (void)owner;
+        return false;
+    }
+
     // TODO: read the CLIPBOARD selection's "text/uri-list" target.
     inline std::vector<std::wstring> ReadFiles(void* owner = nullptr) {
         (void)owner;
