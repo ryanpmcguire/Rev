@@ -121,6 +121,7 @@ export namespace Rev::Primitives {
             vertices = new VertexBuffer(canvas->context, { .attribs = Vertex::attribs });
             databuff = new UniformBuffer(canvas->context, sizeof(Data));
             data = (Data*)databuff->data;
+            *data = Data{};     // the mapped buffer starts uninitialised: opacity 1, depth 0, colour white
         }
 
         // Destroy

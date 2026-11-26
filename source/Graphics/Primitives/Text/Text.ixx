@@ -1,5 +1,6 @@
 module;
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 #include <string>
@@ -142,7 +143,15 @@ export namespace Rev::Primitives {
             // Prepare vertices
             //--------------------------------------------------
 
-            vertices->resize(content.size());
+            // Sized by what is drawn (the lines), not only the content: an element may
+            // hand this primitive lines that are not a slice of its content (styled runs).
+            size_t drawn = content.size();
+            size_t inLines = 0;
+            for (const Line& line : lines) {
+                inLines += line.content.size();
+            }
+            drawn = std::max(drawn, inLines);
+            vertices->resize(drawn);
             CharVertex* verts = (CharVertex*)vertices->data;
 
             data->pos = { std::round(xPos), std::round(yPos) };
