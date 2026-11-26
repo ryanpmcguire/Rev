@@ -21,6 +21,7 @@ import Rev.Element.Event;
 import Rev.Element.Box;
 
 import Rev.Core.Pos;
+import Rev.Core.Rect;
 import Rev.Core.Resource;
 import Rev.Core.Observable;
 import Rev.Core.Font;
@@ -51,6 +52,51 @@ export namespace Rev::Element {
         Observable<bool> editable;
         Observable<bool> selectable;
 
+        // Inline runs: each dresses the next `length` bytes of content in its own style,
+        // laid over the Text's style. Content past the last run keeps the Text's own look.
+        //
+        //     text->content = "set once, read often";
+        //     text->runs = { { 4 }, { 4, &Bold } };    // "set " plain, "once" bold, the rest plain
+        //
+        // Runs share one line flow: words wrap across them and every run sits on the line's baseline.
+        struct Run {
+            size_t length = 0;          // UTF-8 bytes of content
+            Style* style = nullptr;     // laid over the Text's style; nullptr is the Text's own look
+
+            bool operator==(const Run& other) const { return length == other.length && style == other.style; }
+        };
+
+        Observable<std::vector<Run>> runs;
+
+        // The runs read onto strContent: neighbours always differ in style, and together they cover it.
+        struct Span {
+            size_t start = 0, end = 0;              // [start, end) in strContent
+            Style* style = nullptr;                 // nullptr is the Text's own look
+            Font* font = nullptr;                   // what its glyphs measure with
+            Primitives::Text* text = nullptr;       // what draws them
+        };
+
+        std::vector<Span> spans;
+
+        // One primitive per run style, one draw call each; the Text's own look draws with `text`.
+        struct Look {
+            Style* style = nullptr;
+            Primitives::Text* text = nullptr;
+        };
+
+        std::vector<Look> looks;
+
+        // A wrapped line: the stretch of strContent it holds, its box, and where its baseline sits.
+        struct Line {
+            std::string content;        // content[k] is strContent[start + k]
+            size_t start = 0, end = 0;
+            Core::Rect rect;            // w is the advance sum; h is the tallest look's line height
+            float ascent = 0;           // top to baseline: the tallest look's ascent
+        };
+
+        std::vector<Line> lines;        // laid out by layoutText
+        std::vector<float> advances;    // the advance of each strContent byte, as laid out with lines
+
         // On first focus, select all (runs after mouseDown on the same click and overrides it).
         bool selectAllOnFocus = false;
 
@@ -66,6 +112,7 @@ export namespace Rev::Element {
         bool layoutCached = false, glyphsCached = false;
         std::string layoutContent;
         Font* layoutFont = nullptr;
+        std::vector<Run> layoutRuns;
         float layoutWidth = 0, glyphScale = 0, glyphFontSize = 0;
         float glyphPadLeft = 0, glyphPadTop = 0;
         Wrap layoutWrap = Wrap::False;
@@ -95,6 +142,10 @@ export namespace Rev::Element {
 
             delete text;
             delete line;
+
+            for (Look& look : looks) {
+                delete look.text;
+            }
         }
 
         // Managing content
@@ -251,7 +302,7 @@ export namespace Rev::Element {
             }
         }
 
-        int getCursorPosOnLine(Primitives::Text::Line& line, float x) {
+        int getCursorPosOnLine(Line& line, float x) {
 
             if (!font) {
                 return line.start;
@@ -265,14 +316,9 @@ export namespace Rev::Element {
 
             int idx = line.start;
 
-            for (char c : line.content) {
+            for (size_t k = 0; k < line.content.size(); k++) {
 
-                const unsigned char code = static_cast<unsigned char>(c);
-                float right = left + (
-                    code >= 32 && code != 127 && code < Font::Slots
-                        ? font->glyphs[code].advance
-                        : 0.0f
-                );
+                float right = left + advances[idx];
 
                 if (x <= right) {
 
@@ -289,18 +335,18 @@ export namespace Rev::Element {
             return line.end + 1;
         }
 
-        Primitives::Text::Line* nearestLineByY(float y) {
+        Line* nearestLineByY(float y) {
 
-            if (text->lines.empty()) {
+            if (lines.empty()) {
                 return nullptr;
             }
 
-            Primitives::Text::Line* nearest = &text->lines.front();
+            Line* nearest = &lines.front();
             float best = std::abs(
                 y - (nearest->rect.y + nearest->rect.h * 0.5f)
             );
 
-            for (Primitives::Text::Line& line : text->lines) {
+            for (Line& line : lines) {
 
                 float mid = line.rect.y + line.rect.h * 0.5f;
                 float dist = std::abs(y - mid);
@@ -318,12 +364,12 @@ export namespace Rev::Element {
 
             int len = (int)strContent.size();
 
-            if (text->lines.empty()) {
+            if (lines.empty()) {
                 return std::clamp(0, 0, len);
             }
 
-            Primitives::Text::Line& first = text->lines.front();
-            Primitives::Text::Line& last = text->lines.back();
+            Line& first = lines.front();
+            Line& last = lines.back();
 
             float top = first.rect.y;
             float bottom = last.rect.y + last.rect.h;
@@ -336,7 +382,7 @@ export namespace Rev::Element {
                 return std::clamp(getCursorPosOnLine(last, pos.x), 0, len);
             }
 
-            for (Primitives::Text::Line& line : text->lines) {
+            for (Line& line : lines) {
 
                 if (line.rect.y > pos.y) { continue; }
                 if (line.rect.y + line.rect.h < pos.y) { continue; }
@@ -344,7 +390,7 @@ export namespace Rev::Element {
                 return std::clamp(getCursorPosOnLine(line, pos.x), 0, len);
             }
 
-            Primitives::Text::Line* nearest = nearestLineByY(pos.y);
+            Line* nearest = nearestLineByY(pos.y);
 
             if (!nearest) {
                 return 0;
@@ -541,7 +587,8 @@ export namespace Rev::Element {
             // Recompute style only if either of these changed
             bool contentChanged = content.changed();
             bool editableChanged = editable.changed(), selectableChanged = selectable.changed();
-            if (contentChanged || editableChanged || selectableChanged) {
+            bool runsChanged = runs.changed();
+            if (contentChanged || editableChanged || selectableChanged || runsChanged) {
                 this->dirty.style = true;
             }
             // A content change is judged in resolveStyle: re-lined in place when the
@@ -568,9 +615,19 @@ export namespace Rev::Element {
 
             // Decode UTF-8 once: ASCII bytes pass through; a non-ASCII codepoint becomes its
             // Font slot byte (128 + its place in Font::Codepoints), or slot 128 (the box) if absent.
+            // Each run's end is read onto strContent on the way; an end inside a codepoint moves past it.
             const std::string& utf8 = content.get();
+            const std::vector<Run>& given = runs.get();
+            std::vector<size_t> runEnds;
+            size_t run = 0;
+            size_t runByteEnd = given.empty() ? 0 : given[0].length;
             strContent.clear();
             for (size_t i = 0; i < utf8.size(); i++) {
+                while (run < given.size() && runByteEnd <= i) {
+                    runEnds.push_back(strContent.size());
+                    run++;
+                    if (run < given.size()) { runByteEnd += given[run].length; }
+                }
                 const unsigned char lead = static_cast<unsigned char>(utf8[i]);
                 if (lead < 128U) {
                     strContent += static_cast<char>(lead);
@@ -587,6 +644,10 @@ export namespace Rev::Element {
                 }
                 strContent += static_cast<char>(slot);
             }
+            while (run < given.size()) {
+                runEnds.push_back(strContent.size());
+                run++;
+            }
             fontSize = resolved.style.text.size.val;
             if (!fontSize) { fontSize = 12.0f; }
 
@@ -599,6 +660,66 @@ export namespace Rev::Element {
             text->font         = font;
             text->fontSize     = fontSize;
             text->content = strContent;
+
+            // Read the runs onto strContent as spans. The last pass (run == given.size()) is the
+            // remainder in the Text's own look. Empty runs drop out; neighbours of one style join.
+            spans.clear();
+            size_t spanStart = 0;
+            for (run = 0; run <= given.size(); run++) {
+                bool remainder = run == given.size();
+                Style* style = remainder ? nullptr : given[run].style;
+                size_t end = remainder ? strContent.size() : runEnds[run];
+                if (end <= spanStart) { continue; }
+                if (!spans.empty() && spans.back().style == style) { spans.back().end = end; }
+                else { spans.push_back({ .start = spanStart, .end = end, .style = style }); }
+                spanStart = end;
+            }
+            if (spans.empty()) { spans.push_back({ .start = 0, .end = 0 }); }
+
+            // Each span's look: the Text's own font, or its run's style laid over the Text's.
+            for (Span& span : spans) {
+
+                if (!span.style) {
+                    span.font = font;
+                    span.text = text;
+                    continue;
+                }
+
+                TextStyle look = resolved.style.text;
+                look.apply(span.style->text);
+
+                float lookSize = look.size.val;
+                if (!lookSize) { lookSize = 12.0f; }
+                Core::Resource lookResource = look.font;
+                if (!lookResource.data) { lookResource = File("Rev/resources/Fonts/Arial/Arial.ttf"); }
+
+                span.font = text->fontAtlas->get(lookResource, lookSize, shared->canvas->details.scale);
+                span.text = nullptr;
+                for (Look& known : looks) {
+                    if (known.style == span.style) { span.text = known.text; break; }
+                }
+                if (!span.text) {
+                    span.text = new Primitives::Text(shared->canvas);
+                    looks.push_back({ .style = span.style, .text = span.text });
+                }
+
+                span.text->fontResource = lookResource;
+                span.text->font = span.font;
+                span.text->fontSize = lookSize;
+                span.text->content = strContent;
+            }
+
+            // A style no run uses any more has nothing to draw: let its primitive go.
+            for (size_t k = looks.size(); k-- > 0;) {
+                bool used = false;
+                for (Span& span : spans) {
+                    if (span.style == looks[k].style) { used = true; break; }
+                }
+                if (!used) {
+                    delete looks[k].text;
+                    looks.erase(looks.begin() + k);
+                }
+            }
 
             // Content-driven minima live outside resolved.style, so a text edit
             // slips past the style-diff gate; raise the flag when they move.
@@ -622,10 +743,10 @@ export namespace Rev::Element {
                 Probe::layoutDirty(Probe::Site::TextMinContent); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
             }
 
-            // A content edit. The parent reads only min, max and the height at the
-            // granted width (computeLayout). If all three hold at the same wrap width,
-            // re-line in place at the existing rect; otherwise relayout the window.
-            if (shared && layoutContent != strContent) {
+            // A content edit (new words, or new runs over them). The parent reads only min,
+            // max and the height at the granted width (computeLayout). If all three hold at
+            // the same wrap width, re-line in place at the existing rect; otherwise relayout the window.
+            if (shared && (layoutContent != strContent || layoutRuns != given)) {
 
                 float wrapWidth = resolved.innerWidth > 0.0f ? resolved.innerWidth : resolved.max.innerWidth;
                 bool local = !shared->layoutDirty && layoutCached && layoutFont == font &&
@@ -634,7 +755,7 @@ export namespace Rev::Element {
                 if (local) {
                     float prevHeight = height;
                     this->layoutText(wrapWidth);
-                    layoutContent = strContent; ++layoutRevision;
+                    layoutContent = strContent; layoutRuns = given; ++layoutRevision;
                     local = height == prevHeight;
                 }
 
@@ -664,14 +785,19 @@ export namespace Rev::Element {
                 float min = 99999999.0f;
             };
 
-            Font& fontRef = *font;
             Tracked letter, word, line;
 
             // Track theoretical min/max letter, word, and line
             //--------------------------------------------------
-            
-            // Iterate through each character in the content
-            for (char c : strContent) {
+
+            // Iterate through each character in the content, in its span's font.
+            // A word runs on across a run seam: only a space or a line break ends it.
+            size_t s = 0;
+            for (size_t i = 0; i < strContent.size(); i++) {
+
+                const char c = strContent[i];
+                while (i >= spans[s].end && s + 1 < spans.size()) { s++; }
+                Font& fontRef = *spans[s].font;
 
                 // Track current
                 const unsigned char code = static_cast<unsigned char>(c);
@@ -737,11 +863,15 @@ export namespace Rev::Element {
                 }
             }
 
-            // Add line height as min width
-            minHeight = fontRef.lineHeight;
+            // The minimum height is one line of the tallest look
+            minHeight = spans.front().font->lineHeight;
+            for (Span& span : spans) {
+                minHeight = std::max(minHeight, span.font->lineHeight);
+            }
         }
 
-        // Wrap the content at wrapWidth into text->lines; sets width/height.
+        // Wrap the content at wrapWidth into lines, each char measured in its span's font;
+        // sets advances, each line's height and baseline, and width/height.
         void layoutText(float wrapWidth) {
 
             Probe::layoutText(); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
@@ -752,15 +882,16 @@ export namespace Rev::Element {
             if (!font) { return; }
 
             const float maxWidth = wrapWidth;
-            text->lines.clear();
+            lines.clear();
+            advances.assign(strContent.size(), 0.0f);
 
             size_t idx = 0;
-            
+            size_t s = 0;
+
             float x = 0;
             float y = font->ascent;
 
-            Font& fontRef = *font;
-            Primitives::Text::Line line = { "", idx, idx, { x, y, 0.0f, fontRef.lineHeight } };
+            Line line = { "", idx, idx, { x, y, 0.0f, 0.0f } };
 
             int last = strContent.size() - 1;
 
@@ -769,6 +900,12 @@ export namespace Rev::Element {
             size_t chunkStart = 0;
 
             for (char c : strContent) {
+
+                while (idx >= spans[s].end && s + 1 < spans.size()) { s++; }
+                const unsigned char code = static_cast<unsigned char>(c);
+                if (code >= 32 && code != 127 && code < Font::Slots) {
+                    advances[idx] = spans[s].font->glyphs[code].advance;
+                }
 
                 bool isWordEnd;
 
@@ -800,15 +937,15 @@ export namespace Rev::Element {
                         chunkWidth = 0.0f;
                         chunkStart = idx;
 
-                        text->lines.push_back(line);
-                        line = { "", chunkStart, idx, { x, y, 0.0f, fontRef.lineHeight } };
+                        lines.push_back(line);
+                        line = { "", chunkStart, idx, { x, y, 0.0f, 0.0f } };
                     }
 
                     // If current chunk would not fit, add it last
                     else {
 
-                        text->lines.push_back(line);
-                        line = { "", chunkStart, idx, { x, y, 0.0f, fontRef.lineHeight } };
+                        lines.push_back(line);
+                        line = { "", chunkStart, idx, { x, y, 0.0f, 0.0f } };
 
                         // Add chunk to line
                         line.rect.w += chunkWidth;
@@ -829,15 +966,14 @@ export namespace Rev::Element {
 
                     // Add char to chunk
                     chunk += c;
-                    const unsigned char code = static_cast<unsigned char>(c);
                     if (code >= 32 && code != 127 && code < Font::Slots) {
-                        chunkWidth += fontRef.glyphs[code].advance;
+                        chunkWidth += advances[idx];
                     }
 
                     // If current chunk would not fit, start a new line
                     if (line.rect.w + chunkWidth > maxWidth && chunkStart != 0) {
-                        text->lines.push_back(line);
-                        line = { "", chunkStart, idx, { x, y, 0.0f, fontRef.lineHeight } };
+                        lines.push_back(line);
+                        line = { "", chunkStart, idx, { x, y, 0.0f, 0.0f } };
                     }
 
                     // Add chunk to new line
@@ -855,16 +991,55 @@ export namespace Rev::Element {
 
                     // Add char to chunk
                     chunk += c;
-                    const unsigned char code = static_cast<unsigned char>(c);
                     if (code >= 32 && code != 127 && code < Font::Slots) {
-                        chunkWidth += fontRef.glyphs[code].advance;
+                        chunkWidth += advances[idx];
                     }
                 }
 
                 idx += 1;
             }
 
-            text->lines.push_back(line);
+            lines.push_back(line);
+
+            // Line heights and baselines
+            //--------------------------------------------------
+
+            // A line is as tall as the tallest look among its glyphs (spaces and breaks
+            // do not count), with its baseline below the largest ascent. A line with no
+            // glyphs takes the look it starts in.
+            s = 0;
+            for (Line& line : lines) {
+
+                while (line.start >= spans[s].end && s + 1 < spans.size()) { s++; }
+                line.rect.h = spans[s].font->lineHeight;
+                line.ascent = spans[s].font->ascent;
+                bool seen = false;
+
+                size_t at = line.start;
+                for (char c : line.content) {
+
+                    while (at >= spans[s].end && s + 1 < spans.size()) { s++; }
+                    const unsigned char code = static_cast<unsigned char>(c);
+                    at += 1;
+                    if (code <= 32 || code == 127 || code >= Font::Slots) { continue; }
+
+                    const Font& glyphFont = *spans[s].font;
+                    if (!seen) {
+                        line.rect.h = glyphFont.lineHeight;
+                        line.ascent = glyphFont.ascent;
+                        seen = true;
+                        continue;
+                    }
+
+                    // Grow only when this look reaches higher or lower than the line so far
+                    float below = line.rect.h - line.ascent;
+                    float glyphBelow = glyphFont.lineHeight - glyphFont.ascent;
+                    if (glyphFont.ascent > line.ascent || glyphBelow > below) {
+                        line.ascent = std::max(line.ascent, glyphFont.ascent);
+                        line.rect.h = line.ascent + std::max(below, glyphBelow);
+                    }
+                }
+            }
 
             // Measure dims
             //--------------------------------------------------
@@ -872,7 +1047,7 @@ export namespace Rev::Element {
             width = 0;
             height = 0;
 
-            for (Primitives::Text::Line& line : text->lines) {
+            for (Line& line : lines) {
                 height += line.rect.h;
                 width = std::max(width, line.rect.w);
             }
@@ -887,10 +1062,10 @@ export namespace Rev::Element {
             layout = Layout();
 
             float wrapWidth = resolved.innerWidth > 0.0f ? resolved.innerWidth : resolved.max.innerWidth;
-            if (!layoutCached || layoutContent != strContent || layoutFont != font ||
+            if (!layoutCached || layoutContent != strContent || layoutRuns != runs.get() || layoutFont != font ||
                 layoutWidth != wrapWidth || layoutWrap != resolved.style.text.wrap) {
                 this->layoutText(wrapWidth);
-                layoutCached = true; layoutContent = strContent; layoutFont = font;
+                layoutCached = true; layoutContent = strContent; layoutRuns = runs.get(); layoutFont = font;
                 layoutWidth = wrapWidth; layoutWrap = resolved.style.text.wrap; ++layoutRevision;
             }
 
@@ -908,6 +1083,13 @@ export namespace Rev::Element {
             text->data->opacity = resolved.opacity;
             line->data->opacity = resolved.opacity;
             text->data->color = { color.r, color.g, color.b, color.a };
+            // A run without a colour of its own follows the Text's (and its transitions).
+            for (Look& look : looks) {
+                Core::Color lookColor = color;
+                if (look.style->text.color) { lookColor = look.style->text.color; }
+                look.text->data->opacity = resolved.opacity;
+                look.text->data->color = { lookColor.r, lookColor.g, lookColor.b, lookColor.a };
+            }
             float size = resolved.style.text.size.val;
             if (!size) size = 12.0f;
             bool styleChanged = glyphStyleObserver.changed(styleRev);
@@ -934,7 +1116,7 @@ export namespace Rev::Element {
 
             float runningY = 0;
 
-            for (Primitives::Text::Line& line : text->lines) {
+            for (Line& line : lines) {
 
                 line.rect.x = std::round(rect.x + resolved.pad.l.val);
                 line.rect.y = std::round(runningY + rect.y + resolved.pad.t.val);
@@ -942,7 +1124,65 @@ export namespace Rev::Element {
                 runningY += line.rect.h;
             }
 
+            // Hand each line to the primitives, cut at the seams where the look changes.
+            // A piece sits on its line's baseline; the next piece starts where the last
+            // glyph's advance ends, as the primitive itself would place it. One look: one piece per line.
+            text->lines.clear();
+            for (Look& look : looks) {
+                look.text->lines.clear();
+                look.text->xPos = text->xPos;
+                look.text->yPos = text->yPos;
+            }
+
+            size_t s = 0;
+            for (Line& line : lines) {
+
+                while (line.start >= spans[s].end && s + 1 < spans.size()) { s++; }
+                Primitives::Text* drawer = spans[s].text;
+                const Font* pieceFont = spans[s].font;
+                Primitives::Text::Line piece = { "", line.start, line.start,
+                    { line.rect.x, line.rect.y + (line.ascent - pieceFont->ascent), 0.0f, line.rect.h } };
+
+                float pen = line.rect.x;
+                unsigned char prev = 0;
+                size_t idx = line.start;
+
+                for (char c : line.content) {
+
+                    while (idx >= spans[s].end && s + 1 < spans.size()) { s++; }
+
+                    // A seam: close this piece and open the next where this one's pen stopped
+                    if (spans[s].text != drawer) {
+                        piece.end = idx - 1;
+                        drawer->lines.push_back(piece);
+                        float next = pen + pieceFont->glyphs[prev].advance;
+                        drawer = spans[s].text;
+                        pieceFont = spans[s].font;
+                        prev = 0;
+                        pen = next;
+                        piece = { "", idx, idx,
+                            { next, line.rect.y + (line.ascent - pieceFont->ascent), 0.0f, line.rect.h } };
+                    }
+
+                    piece.content += c;
+                    piece.rect.w += advances[idx];
+
+                    const unsigned char code = static_cast<unsigned char>(c);
+                    if (code >= 32 && code != 127 && code < Font::Slots) {
+                        pen += pieceFont->glyphs[prev].advance + pieceFont->glyphs[code].kerning[prev];
+                        prev = code;
+                    }
+                    idx += 1;
+                }
+
+                piece.end = line.end;
+                drawer->lines.push_back(piece);
+            }
+
             text->compute();
+            for (Look& look : looks) {
+                look.text->compute();
+            }
 
             // Skip cursor/region calculations if not editable
             if (!editable) { return Box::computePrimitives(e); }
@@ -952,25 +1192,22 @@ export namespace Rev::Element {
 
             line->lines.clear();
 
-            for (Primitives::Text::Line& line : text->lines) {
+            for (Line& line : lines) {
 
                 if (line.end + 1 < cursor) { continue; }
                 if (line.start > cursor) { continue; }
-            
+
                 int idx = line.start;
                 float cursor_x = line.rect.x;
 
                 // Get x position at line56
-                for (char c : line.content) {
+                for (size_t k = 0; k < line.content.size(); k++) {
 
                     if (idx == cursor) {
                         break;
                     }
 
-                    const unsigned char code = static_cast<unsigned char>(c);
-                    if (code >= 32 && code != 127 && code < Font::Slots) {
-                        cursor_x += font->glyphs[code].advance;
-                    }
+                    cursor_x += advances[idx];
                     idx += 1;
                 }
                 
@@ -992,7 +1229,7 @@ export namespace Rev::Element {
                 int rightMost = std::max(selectAnchor, selectEnd);
 
                 // Add select lines
-                for (Primitives::Text::Line& line : text->lines) {
+                for (Line& line : lines) {
 
                     // Skip if this line would not contain what we're looking for
                     if (line.end + 1 < leftMost) { continue; }
@@ -1002,12 +1239,9 @@ export namespace Rev::Element {
                     float left_x = line.rect.x;
                     float right_x = line.rect.x;
 
-                    for (char c : line.content) {
+                    for (size_t k = 0; k < line.content.size(); k++) {
 
-                        const unsigned char code = static_cast<unsigned char>(c);
-                        const float advance = code >= 32 && code != 127 && code < Font::Slots
-                            ? font->glyphs[code].advance
-                            : 0.0f;
+                        const float advance = advances[idx];
                         if (idx < leftMost) { left_x += advance; }
                         if (idx < rightMost) { right_x += advance; }
 
@@ -1037,8 +1271,11 @@ export namespace Rev::Element {
 
             Box::draw(e);
 
-            // Always draw text
+            // Always draw text: the Text's own look, then each run style's
             text->draw();
+            for (Look& look : looks) {
+                look.text->draw();
+            }
 
             // Draw line only if editable
             if (targetFlags.focus && editable) { line->draw(); }

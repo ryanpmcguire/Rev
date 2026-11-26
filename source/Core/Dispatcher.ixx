@@ -12,14 +12,48 @@ module;
 #include <mutex>
 #include <type_traits>
 #include <utility>
+#include <unordered_set>
 
 export module Rev.Core.Dispatcher;
 import Rev.Core.MainDispatch;
 
 export namespace Rev::Core {
 
+    // Tickets: owner keys that are not an object's address. The Dispatcher only
+    // ever compares an owner (never dereferences it), so any unique value works.
+    // `this` is the usual owner; use a ticket instead when a subscriber may be
+    // destroyed and a new one built at the same address before the next tell()
+    // (unsubscribe is drained lazily, by owner, at that tell, so it would also
+    // remove the newcomer's listener). A ticket is odd, so it never equals an
+    // aligned object address. One non-template base, so the state is shared by
+    // every Dispatcher<E>: a ticket is unique across all of them. The counter
+    // only rises, so a released ticket is never issued again (a late drain of
+    // it can never hit a newer subscriber); the set records the live ones.
+    // Thread-safe. Usage: `void* const ticket = Dispatcher<E>::newTicket();`,
+    // listen/unsubscribe with it, then `releaseTicket(ticket)` when done.
+    struct DispatcherTickets {
+        static void* newTicket() {
+            std::lock_guard lock(ticketMutex);
+            void* ticket = reinterpret_cast<void*>(static_cast<std::uintptr_t>((++ticketsIssued << 1) | 1u));
+            liveTickets.insert(ticket);
+            return ticket;
+        }
+        static void releaseTicket(void* ticket) {
+            std::lock_guard lock(ticketMutex);
+            liveTickets.erase(ticket);
+        }
+        static bool isTicket(void* owner) {
+            std::lock_guard lock(ticketMutex);
+            return liveTickets.contains(owner);
+        }
+
+        static inline std::mutex ticketMutex;
+        static inline std::uint64_t ticketsIssued = 0;
+        static inline std::unordered_set<void*> liveTickets;
+    };
+
     template<typename EventType>
-    struct Dispatcher {
+    struct Dispatcher : DispatcherTickets {
 
         static constexpr size_t ListenerKeySize = 32;
         using ListenerKey = std::array<std::byte, ListenerKeySize>;
@@ -178,7 +212,7 @@ export namespace Rev::Core {
                     std::remove_if(
                         listeners.begin(),
                         listeners.end(),
-                        [owner](const Listener& l) { return l.owner == owner; }
+                        [owner](const Listener& l) { return l.owner == owner && !*l.active; }
                     ),
                     listeners.end()
                 );
