@@ -1094,6 +1094,7 @@ export namespace Rev {
         
 
         void requestFrame() {
+            Rev::Probe::frameRequested("(native total)"); // PROBE (temporary, 2026-11-26): remove after the idle-frames diagnosis
 
             if (dirty) {
                 invalidatePending = true;
@@ -1521,6 +1522,7 @@ export namespace Rev {
                 case (WM_PAINT): {
 
                     self->dirty = true;
+                    if (IsIconic(h)) { Rev::Probe::iconicFrame(); } // PROBE (temporary, 2026-11-26): remove after the idle-frames diagnosis
 
                     LARGE_INTEGER paintStart;
                     QueryPerformanceCounter(&paintStart);

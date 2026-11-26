@@ -10,6 +10,7 @@ module;
 export module Rev.Media.Camera.Types;
 
 import Rev.Core.PixelFormat;
+import Rev.Video.Frame;
 
 export namespace Rev::Media::CameraTypes {
 
@@ -20,14 +21,14 @@ export namespace Rev::Media::CameraTypes {
     };
 
     // What the camera is asked to stream, chosen at open.
-    struct Stream {
+    struct Mode {
         enum class Transport {
             Compressed,     // the largest MJPEG type (<= 30 fps): lossy, Y included
             Uncompressed    // the largest YUY2 type (<= 30 fps): Y exactly as the device sent it
         };
         enum class Pixels {
             Colour,         // decoded and converted to BGRX
-            Luma,           // Y alone, never converted: delivered as BGRX with B = G = R = Y
+            Luma,           // Y alone, never converted: delivered as R8 (one byte per pixel)
             Green           // G of the decoded BGRX alone: delivered with B = G = R = G
         };
         Transport transport = Transport::Compressed;
@@ -38,7 +39,7 @@ export namespace Rev::Media::CameraTypes {
 
         struct Event {
             // Read-only: the snapshot is shared and immutable; no listener may
-            // modify the camera's frame in place (guard, 2026-11-04).
+            // modify the camera's frame in place.
             const Frame* frame = nullptr;
             uint64_t revision = 0;
             // Owns `frame` for listeners that keep it beyond the callback.
@@ -61,40 +62,14 @@ export namespace Rev::Media::CameraTypes {
         Timestamp timestamp;
         Core::PixelFormat format = Core::PixelFormat::Null;
 
-        Frame** published = nullptr;
-        std::mutex* mutex = nullptr;
-        uint64_t revision = 0;
+        uint64_t revision = 0;      // the camera's count, rising for the camera's whole life
 
-        // In a published snapshot (Camera::latestFrame / FrameEvent::snapshot)
-        // `pixels` points into `data` and lives as long as the snapshot. Inside
-        // native capture it points at the driver buffer for the callback only.
+        // In a published frame (Camera::latestFrame / FrameEvent::snapshot) `pixels` points
+        // into `held`'s pool buffer, with tight rows. Inside native capture it points at the
+        // driver buffer for the callback only.
         const unsigned char* pixels = nullptr;
         size_t pitch = 0;
-        std::vector<unsigned char> data;
-
-        Frame copy() {
-            
-            if (!mutex || !published) {
-                return {
-                    .size = size,
-                    .timestamp = timestamp,
-                    .format = format,
-                    .revision = revision,
-                    .data = data
-                };
-            }
-
-            std::scoped_lock lock(*mutex);
-            if (*published != this) { return {}; }
-
-            return {
-                .size = size,
-                .timestamp = timestamp,
-                .format = format,
-                .revision = revision,
-                .data = data
-            };
-        }
+        std::shared_ptr<const Video::Frame> held;  // the stream frame whose buffer `pixels` is
     };
 
     struct Setting {

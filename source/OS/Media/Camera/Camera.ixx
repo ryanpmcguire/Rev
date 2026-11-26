@@ -6,6 +6,7 @@ module;
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -18,6 +19,7 @@ export module Rev.Media.Camera;
 
 export import Rev.Media.Camera.Types;
 import Rev.Media.NativeCamera;
+export import Rev.Video.Stream;
 import Rev.Core.Dispatcher;
 import Rev.Core.Promise;
 import Rev.Core.MainDispatch;
@@ -33,7 +35,7 @@ export namespace Rev::Media {
 
         using DeviceInfo = CameraTypes::DeviceInfo;
         using Frame = CameraTypes::Frame;
-        using Stream = CameraTypes::Stream;
+        using Mode = CameraTypes::Mode;
         using FrameEvent = Frame::Event;
         using Setting = CameraTypes::Setting;
         using SettingType = Setting::Type;
@@ -214,6 +216,9 @@ export namespace Rev::Media {
             *alive = nullptr;
             delete nativeCamera;
             nativeCamera = nullptr;
+
+            std::shared_ptr<Video::Stream> last = stream();
+            if (last) { last->retire(); }
         }
 
         // Diagnostics: negotiated native media type (subtype, size, rate).
@@ -226,11 +231,18 @@ export namespace Rev::Media {
             return latest;
         }
 
+        // Thread-safe: the stream frames are published through (nullptr before the first frame).
+        // A new size or format starts a new stream; displays attach the stream, not frames.
+        std::shared_ptr<Video::Stream> stream() const {
+            std::scoped_lock lock(frameMutex);
+            return videoStream;
+        }
+
         static std::vector<DeviceInfo> devices() { return Roster::Get().devices(); }
 
-        bool open(size_t deviceIndex = 0, Stream stream = {}) {
+        bool open(size_t deviceIndex = 0, Mode mode = {}) {
             close();
-            info.open = nativeCamera->open(deviceIndex, stream);
+            info.open = nativeCamera->open(deviceIndex, mode);
             info.error = nativeCamera->error();
             if (!info.open) { return false; }
             refreshControls(false);
@@ -351,52 +363,70 @@ export namespace Rev::Media {
             return any;
         }
 
-        // Guards only the pointer swap of `latest` and the revision counter.
+        // Guards only the pointer swaps of `latest` and `videoStream`.
         mutable std::mutex frameMutex;
         std::shared_ptr<const Frame> latest;
-        // Capture thread only: the frame now in `latest`, and the one before it.
-        std::shared_ptr<Frame> publishedFrame;
-        std::shared_ptr<Frame> spareFrame;
+        std::shared_ptr<Video::Stream> videoStream;
         std::atomic<bool> frameSignalPending = false;
         std::shared_ptr<Camera*> alive = std::make_shared<Camera*>(this);
         std::mutex frameDemandMutex;
         std::unordered_set<void*> frameConsumers;
-        uint64_t frameRevision = 0;
+        uint64_t frameRevision = 0;     // capture thread only
         Core::Dispatcher<FrameEvent> frameDispatcher;
         Core::Dispatcher<AvailabilityChanged> availabilityDispatcher;
         void frameReceived(FrameEvent& event) {
             frameDispatcher.tell(&Camera::frameReceived, event);
         }
 
-        // Capture thread. Copy, publish, signal; never run consumers here.
+        // Capture thread, inside the driver's buffer lock. Copies the rows once into a stream
+        // buffer, publishes it, signals the main thread; never runs consumers here.
         void publishSnapshot(const Frame& source) {
-            const unsigned char* pixels = source.pixels;
-            size_t pitch = source.pitch;
-            if (!pixels && !source.data.empty()) {
-                pixels = source.data.data();
-                pitch = source.size.width * (source.size.channels ? source.size.channels : 4);
-            }
-            if (!pixels || !pitch || !source.size.width || !source.size.height) { return; }
+            if (!source.pixels || !source.pitch || !source.size.width || !source.size.height) { return; }
 
-            // Reuse the frame retired two publishes ago when no consumer still
-            // holds it; it is outside `latest`, so its count cannot rise.
-            std::shared_ptr<Frame> snapshot = spareFrame && spareFrame.use_count() == 1
-                ? std::move(spareFrame) : std::make_shared<Frame>();
-            spareFrame.reset();
+            // Tight rows: the copy drops the driver's row padding.
+            size_t channels = source.size.channels ? source.size.channels : 4;
+            Video::Description description{
+                .width = source.size.width,
+                .height = source.size.height,
+                .pitch = source.size.width * channels,
+                .format = source.format
+            };
+
+            // A new size or format is a new stream; the old one lives on while its frames are held.
+            std::shared_ptr<Video::Stream> into = stream();
+            std::shared_ptr<Video::Stream> retired;
+            if (!into || !(into->description == description)) {
+                retired = into;
+                into = Video::Stream::Of(this, description, { .texturesNeeded = true, .texturesInFlight = 2 });
+            }
+
+            std::shared_ptr<Video::Frame> pooled = into->acquire();
+            const size_t row = std::min(description.pitch, source.pitch);
+            for (size_t y = 0; y < description.height; ++y) {
+                std::memcpy(pooled->pixels + y * description.pitch, source.pixels + y * source.pitch, row);
+            }
+            pooled->stamps.capturedAtMs = source.timestamp.capturedAtMs;
+            pooled->stamps.receivedAtMs = source.timestamp.receivedAtMs;
+            into->publish(pooled);
+
+            // The camera's own view of the frame, for latestFrame() and FrameEvent readers.
+            std::shared_ptr<Frame> snapshot = std::make_shared<Frame>();
             snapshot->size = source.size;
             snapshot->timestamp = source.timestamp;
             snapshot->format = source.format;
-            snapshot->pitch = pitch;
-            snapshot->data.assign(pixels, pixels + pitch * source.size.height);
-            snapshot->pixels = snapshot->data.data();
+            snapshot->pitch = description.pitch;
+            snapshot->pixels = pooled->pixels;
+            snapshot->revision = ++frameRevision;
+            snapshot->held = std::move(pooled);
 
+            std::shared_ptr<const Frame> superseded;    // released after the lock
             {
                 std::scoped_lock lock(frameMutex);
-                snapshot->revision = ++frameRevision;
+                superseded = std::move(latest);
                 latest = snapshot;
+                videoStream = into;
             }
-            spareFrame = std::move(publishedFrame);
-            publishedFrame = std::move(snapshot);
+            if (retired) { retired->retire(); }
 
             if (frameSignalPending.exchange(true)) { return; }
             Core::MainDispatch::instance().post([token = alive]() {

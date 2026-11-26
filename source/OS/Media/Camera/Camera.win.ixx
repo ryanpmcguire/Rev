@@ -195,7 +195,7 @@ export namespace Rev::Media {
             return result;
         }
 
-        bool open(size_t deviceIndex = 0, CameraTypes::Stream requested = {}) {
+        bool open(size_t deviceIndex = 0, CameraTypes::Mode requested = {}) {
 
             close();
             clearError();
@@ -248,8 +248,8 @@ export namespace Rev::Media {
 
             callback = new CameraReaderCallback(this);
             if (SUCCEEDED(result)) { result = readerAttributes->SetUnknown(MF_SOURCE_READER_ASYNC_CALLBACK, callback); }
-            // Basic converter: advanced processing and hardware transforms
-            // delivered empty frames on this camera (2026-11-08). Low latency
+            // Basic converter (advanced processing and hardware transforms
+            // delivered empty frames on this camera). Low latency
             // stops the pipeline buffering frames ahead of us.
             if (SUCCEEDED(result)) { result = readerAttributes->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE); }
             if (SUCCEEDED(result)) { result = readerAttributes->SetUINT32(MF_LOW_LATENCY, TRUE); }
@@ -266,7 +266,7 @@ export namespace Rev::Media {
 
             width = frameWidth;
             height = frameHeight;
-            frameFormat = Core::PixelFormat::BGRX8;
+            frameFormat = luma() ? Core::PixelFormat::R8 : Core::PixelFormat::BGRX8;
             setMediaFormat(describeNativeType());
 
             if (actualType) { actualType->Release(); }
@@ -367,7 +367,7 @@ export namespace Rev::Media {
         // subtype (MJPG for Compressed, YUY2 for Uncompressed), then the highest
         // fps <= 30. Returns false (after a loud log listing the types) when none exists.
         bool selectNative() {
-            const GUID wanted = stream.transport == CameraTypes::Stream::Transport::Uncompressed
+            const GUID wanted = stream.transport == CameraTypes::Mode::Transport::Uncompressed
                 ? MFVideoFormat_YUY2 : MFVideoFormat_MJPG;
             UINT64 bestArea = 0;
             double bestFps = 0;
@@ -411,22 +411,39 @@ export namespace Rev::Media {
             return false;
         }
 
-        // The reader's output: RGB32 for Colour, YUY2 for Luma (for a YUY2
-        // source that is the native type itself, so nothing converts). The
-        // frame size is pinned to the selected native size when there is one.
+        // The reader's output: RGB32 for Colour; for Luma NV12 (its first plane
+        // is the Y plane, handed out in place), else YUY2 when the reader
+        // refuses NV12. The frame size is pinned to the selected native size
+        // when there is one.
         HRESULT setOutputType(bool sized) {
+            if (!luma()) {
+                outputSubtype = MFVideoFormat_RGB32;
+                return setOutputSubtype(MFVideoFormat_RGB32, sized);
+            }
+            outputSubtype = MFVideoFormat_NV12;
+            HRESULT result = setOutputSubtype(MFVideoFormat_NV12, sized);
+            if (FAILED(result)) {
+                outputSubtype = MFVideoFormat_YUY2;
+                result = setOutputSubtype(MFVideoFormat_YUY2, sized);
+            }
+            return result;
+        }
+
+        HRESULT setOutputSubtype(const GUID& subtype, bool sized) {
             IMFMediaType* output = nullptr;
             HRESULT result = MFCreateMediaType(&output);
             if (SUCCEEDED(result)) { result = output->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video); }
-            if (SUCCEEDED(result)) { result = output->SetGUID(MF_MT_SUBTYPE, luma() ? MFVideoFormat_YUY2 : MFVideoFormat_RGB32); }
+            if (SUCCEEDED(result)) { result = output->SetGUID(MF_MT_SUBTYPE, subtype); }
             if (SUCCEEDED(result) && sized) { result = MFSetAttributeSize(output, MF_MT_FRAME_SIZE, selectedWidth, selectedHeight); }
             if (SUCCEEDED(result)) { result = reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, output); }
             if (output) { output->Release(); }
             return result;
         }
 
-        bool luma() const { return stream.pixels == CameraTypes::Stream::Pixels::Luma; }
-        bool green() const { return stream.pixels == CameraTypes::Stream::Pixels::Green; }
+        bool nv12() const { return outputSubtype == MFVideoFormat_NV12; }
+
+        bool luma() const { return stream.pixels == CameraTypes::Mode::Pixels::Luma; }
+        bool green() const { return stream.pixels == CameraTypes::Mode::Pixels::Green; }
 
         void refreshMediaType() {
             if (!reselected && width && height && selectedWidth && selectedHeight) {
@@ -487,7 +504,9 @@ export namespace Rev::Media {
             return name + " " + std::to_string(w) + "x" + std::to_string(h) + " @ "
                 + (denominator ? std::to_string(double(numerator) / denominator) : std::string("?"))
                 + " fps (" + std::to_string(numerator) + "/" + std::to_string(denominator)
-                + (luma() ? "); reader output YUY2, Y only" : "); reader output RGB32");
+                + (!luma() ? "); reader output RGB32"
+                    : nv12() ? "); reader output NV12, Y plane in place as R8"
+                    : "); reader output YUY2, Y picked into R8");
         }
 
         std::string error() const {
@@ -572,7 +591,7 @@ export namespace Rev::Media {
 
             auto publish = [this, receivedAtMs, capturedAtMs, timestamp]() {
                 CameraTypes::Frame* submitted = writeFrame;
-                submitted->size = { width, height, 4 };
+                submitted->size = { width, height, luma() ? size_t(1) : size_t(4) };
                 submitted->format = frameFormat;
                 submitted->timestamp = {
                     .capturedAtMs = capturedAtMs,
@@ -590,8 +609,13 @@ export namespace Rev::Media {
                 BYTE* scanline = nullptr;
                 LONG pitch = 0;
                 if (SUCCEEDED(buffer2d->Lock2D(&scanline, &pitch))) {
-                    if (pitch > 0 && luma()) {
-                        expandLuma(scanline, static_cast<size_t>(pitch));
+                    if (pitch > 0 && luma() && nv12()) {
+                        writeFrame->pixels = scanline;
+                        writeFrame->pitch = static_cast<size_t>(pitch);
+                        publish();
+                    }
+                    else if (pitch > 0 && luma()) {
+                        pickLuma(scanline, static_cast<size_t>(pitch));
                         publish();
                     }
                     else if (pitch > 0 && green()) {
@@ -612,8 +636,13 @@ export namespace Rev::Media {
                 DWORD maxLength = 0;
                 DWORD currentLength = 0;
                 if (SUCCEEDED(buffer->Lock(&bytes, &maxLength, &currentLength))) {
-                    if (luma() && currentLength >= width * height * 2) {
-                        expandLuma(bytes, width * 2);
+                    if (luma() && nv12() && currentLength >= width * height * 3 / 2) {
+                        writeFrame->pixels = bytes;
+                        writeFrame->pitch = width;
+                        publish();
+                    }
+                    else if (luma() && !nv12() && currentLength >= width * height * 2) {
+                        pickLuma(bytes, width * 2);
                         publish();
                     }
                     else if (green() && currentLength >= width * height * 4) {
@@ -632,25 +661,21 @@ export namespace Rev::Media {
             buffer->Release();
         }
 
-        // Y of a YUY2 frame (Y0 U Y1 V) into BGRX with B = G = R = Y. Chroma is
-        // never read, so nothing about colour is inferred. Points writeFrame at it.
-        void expandLuma(const BYTE* yuy2, size_t pitch) {
+        // Y of a YUY2 frame (Y0 U Y1 V) into one byte per pixel (R8). Chroma
+        // is never read. Points writeFrame at it.
+        void pickLuma(const BYTE* yuy2, size_t pitch) {
             const size_t w = width;
             const size_t h = height;
-            lumaPixels.resize(w * h * 4);
+            lumaPixels.resize(w * h);
             for (size_t y = 0; y < h; ++y) {
                 const BYTE* from = yuy2 + y * pitch;
-                BYTE* to = lumaPixels.data() + y * w * 4;
+                BYTE* to = lumaPixels.data() + y * w;
                 for (size_t x = 0; x < w; ++x) {
-                    const BYTE value = from[x * 2];
-                    to[x * 4 + 0] = value;
-                    to[x * 4 + 1] = value;
-                    to[x * 4 + 2] = value;
-                    to[x * 4 + 3] = 255;
+                    to[x] = from[x * 2];
                 }
             }
             writeFrame->pixels = lumaPixels.data();
-            writeFrame->pitch = w * 4;
+            writeFrame->pitch = w;
         }
 
         // G of a decoded BGRX frame into BGRX with B = G = R = G. B and R are
@@ -684,18 +709,18 @@ export namespace Rev::Media {
         std::atomic<bool> streaming = false;
         std::atomic<bool> samplePending = false;
         // Written on the MF callback thread (refreshMediaType) and read or reset
-        // on the main thread (open, close, getters): atomic (application-owner
-        // sign-off, 2026-11-04).
+        // on the main thread (open, close, getters): atomic.
         std::atomic<bool> reselected = false;
         bool ownsCom = false;
         bool ownsMediaFoundation = false;
         std::atomic<size_t> width = 0;
         std::atomic<size_t> height = 0;
         Core::PixelFormat frameFormat = Core::PixelFormat::Null;
-        CameraTypes::Stream stream;                 // set at open, read on the MF thread
+        CameraTypes::Mode stream;                   // set at open, read on the MF thread
         std::atomic<UINT32> selectedWidth = 0;      // the selected native size (0 = device default)
         std::atomic<UINT32> selectedHeight = 0;
-        std::vector<BYTE> lumaPixels;               // MF thread only: the Y- or G-expanded frame
+        GUID outputSubtype = MFVideoFormat_RGB32;   // the reader's output subtype, set with it
+        std::vector<BYTE> lumaPixels;               // MF thread only: the picked Y (R8) or G-expanded (BGRX) frame
         std::string mediaFormatText = "unavailable (not open)";
 
         mutable std::mutex errorMutex;

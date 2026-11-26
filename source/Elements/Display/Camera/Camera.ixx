@@ -13,7 +13,8 @@ import Rev.Appearance;
 import Rev.Element.Box;
 import Rev.Element.Event;
 import Rev.Media.Camera;
-import Rev.Graphics.CameraTexture;
+import Rev.Video.Stream;
+import Rev.Graphics.Texture;
 import Rev.Primitive.Video;
 
 export namespace Rev::Element {
@@ -77,14 +78,13 @@ export namespace Rev::Element {
 
             this->styles.prepend(&CameraStyles::Default);
             video = new Primitives::Video(shared->canvas);
-            textures = new Graphics::CameraTexture(shared->canvas->context);
-            textureError = textures->error();
+            context = shared->canvas->context;
             video->settings = params.display;
-            // Main-thread signal only: note that a newer snapshot exists and ask
-            // for a repaint. The upload happens in computePrimitives, on the UI
-            // thread that owns the GL context, from Media::Camera::latestFrame().
+            // Main-thread signal only: note that a newer frame exists and ask
+            // for a repaint. computePrimitives, on the UI thread that owns the GL
+            // context, asks the camera's stream for its current texture.
             // A hidden or empty element requests nothing; once shown, its next
-            // computePrimitives pulls latestFrame(), so it resumes cleanly.
+            // computePrimitives shows the stream's newest frame, so it resumes cleanly.
             // signalFrame runs on the main thread, so the element queues itself for
             // computePrimitives (the primitives queue: only queued elements upload)
             // and asks the window for a frame.
@@ -103,12 +103,16 @@ export namespace Rev::Element {
             source->releaseFrames(this);
             source->unsubscribeFrames(this);
 
+            if (stream) {
+                stream->detach(context);
+                stream = nullptr;
+            }
+
             if (ownsSource) {
                 media.close();
             }
 
             delete video;
-            delete textures;
         }
 
         static std::vector<Media::Camera::DeviceInfo> devices() {
@@ -132,14 +136,12 @@ export namespace Rev::Element {
         }
 
         bool refreshControls() { return source->refreshControls(); }
+        // Hands the video primitive the stream's current texture again on the next computePrimitives.
         void refreshFrame() {
-            std::scoped_lock lock(frameMutex);
-            uploadedRevision = 0;
-            displayedRevision = 0;
+            shownTexture = nullptr;
         }
-        // Display diagnostics, updated each computePrimitives. The texture is
-        // allocated at the frame size (CameraTexture::nextSlot), so texture W x H
-        // equals frame W x H.
+        // Display diagnostics, updated each computePrimitives. The stream's textures
+        // are made at the frame size, so texture W x H equals frame W x H.
         struct DisplayInfo {
             size_t frameWidth = 0, frameHeight = 0;
             float drawnWidth = 0, drawnHeight = 0;
@@ -160,34 +162,29 @@ export namespace Rev::Element {
 
             Box::computePrimitives(event);
 
+            // Follow the camera to its newest stream: let go of the old one's textures here.
+            std::shared_ptr<Rev::Video::Stream> newest = source->stream();
+            if (newest != stream) {
+                if (stream) {
+                    video->setTexture(nullptr, Core::PixelFormat::Null);
+                    shownTexture = nullptr;
+                    stream->detach(context);
+                }
+                stream = newest;
+                if (stream) { stream->attach(context); }
+            }
+
+            // The stream uploads only a new revision; otherwise this binds what is already there.
             size_t frameWidth = 0;
             size_t frameHeight = 0;
-            {
-                std::shared_ptr<const Media::Camera::Frame> latest = source->latestFrame();
-                std::scoped_lock lock(frameMutex);
-                if (latest && latest->revision != uploadedRevision) {
-                    bool uploaded = textures->upload(latest->pixels,
-                        latest->size.width, latest->size.height, latest->format, latest->pitch);
-                    {
-                        std::scoped_lock statusLock(statusMutex);
-                        textureError = uploaded ? std::string() : textures->error();
-                    }
-                    if (uploaded) {
-                        frame = latest;
-                        frameRevision = latest->revision;
-                    }
-                    uploadedRevision = latest->revision;
-                }
-                if (frame) {
-                    frameWidth = frame->size.width;
-                    frameHeight = frame->size.height;
-                    if (frameRevision != displayedRevision) {
-                        Core::PixelFormat format;
-                        Graphics::Texture* texture = textures->latest(format);
-                        if (!texture) { return; }
-                        video->setTexture(texture, format);
-                        textures->display(texture);
-                        displayedRevision = frameRevision;
+            if (stream) {
+                Graphics::Texture* texture = stream->current(context);
+                if (texture) {
+                    frameWidth = stream->description.width;
+                    frameHeight = stream->description.height;
+                    if (texture != shownTexture) {
+                        video->setTexture(texture, stream->description.format);
+                        shownTexture = texture;
                     }
                 }
             }
@@ -251,15 +248,12 @@ export namespace Rev::Element {
         Media::Camera& media;
         Media::Camera* source = nullptr;
         bool ownsSource = false;
-        std::mutex frameMutex;
-        std::mutex statusMutex;
-        std::shared_ptr<const Media::Camera::Frame> frame;
-        uint64_t frameRevision = 0;
-        uint64_t uploadedRevision = 0;
-        uint64_t displayedRevision = 0;
+        std::mutex statusMutex;                         // guards `info` (read from any thread)
+        // UI thread only (computePrimitives, the destructor):
+        void* context = nullptr;                        // the graphics context this element draws in
+        std::shared_ptr<Rev::Video::Stream> stream;     // the stream attached in `context`
+        Graphics::Texture* shownTexture = nullptr;      // the texture the video primitive binds
         Primitives::Video* video = nullptr;
-        Graphics::CameraTexture* textures = nullptr;
-        std::string textureError;
         DisplayInfo info;
     };
 }

@@ -34,9 +34,20 @@ export namespace Rev::Probe {
         long costMedianUs = 0, costP90Us = 0;
         std::map<std::string, long> dirtyBy;
         std::map<std::string, long> refreshBy;
+        // PROBE (temporary, 2026-11-26): remove after the idle-frames diagnosis
+        std::map<std::string, long> frameBy;
+        long iconic = 0;
+        long draws = 0, stencils = 0, clears = 0;
     };
 
     inline Counters counters;
+
+    // PROBE (temporary, 2026-11-26): remove after the idle-frames diagnosis
+    inline void frameRequested(const char* site) { counters.frameBy[site]++; }
+    inline void iconicFrame() { counters.iconic++; }
+    inline void drawCall() { counters.draws++; }
+    inline void stencilDraw() { counters.stencils++; }
+    inline void stencilClear() { counters.clears++; }
     inline std::chrono::steady_clock::time_point lastPrint = std::chrono::steady_clock::now();
 
     // Refresh chain: the element that started it, and how deep we are.
@@ -116,6 +127,11 @@ export namespace Rev::Probe {
         std::printf(" paced=%ld/%ld(late/onTime) cost=%ld/%ldus(p50/p90)",
             counters.pacedLate, counters.pacedOnTime, counters.costMedianUs, counters.costP90Us);
         std::printf("\n[Probe] dirtyBy:%s | refreshBy:%s\n", top5(counters.dirtyBy).c_str(), top5(counters.refreshBy).c_str());
+        // PROBE (temporary, 2026-11-26): remove after the idle-frames diagnosis
+        double perFrame = counters.frames > 0 ? 1.0 / double(counters.frames) : 0.0;
+        std::printf("[Probe] frameBy:%s | iconic=%ld | per frame: draws=%.1f stencils=%.1f clears=%.1f\n",
+            top5(counters.frameBy).c_str(), counters.iconic,
+            counters.draws * perFrame, counters.stencils * perFrame, counters.clears * perFrame);
         std::fflush(stdout);
 
         counters = Counters{};

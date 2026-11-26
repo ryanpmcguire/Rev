@@ -608,6 +608,7 @@ export namespace Rev {
             );
 
             if (!animate.empty()) {
+                Probe::frameRequested("animate"); // PROBE (temporary, 2026-11-26): remove after the idle-frames diagnosis
                 requestNextFrame();
 
                 // Relayout only while a layout-affecting transition is live.
@@ -687,6 +688,7 @@ export namespace Rev {
             std::vector<Element*>& stencilStack = shared->stencilStack;
 
             canvas.stencilReset(0);
+            Probe::stencilClear(); // PROBE (temporary, 2026-11-26): remove after the idle-frames diagnosis
 
             // Draw all elements
             //--------------------------------------------------
@@ -713,8 +715,8 @@ export namespace Rev {
                         canvas.stencilSet(size);
 
                         // Either draw stencil or reset
-                        if (back) { back->stencil(e); }
-                        else { canvas.stencilReset(0); }
+                        if (back) { back->stencil(e); Probe::stencilDraw(); } // PROBE (temporary, 2026-11-26): remove after the idle-frames diagnosis
+                        else { canvas.stencilReset(0); Probe::stencilClear(); } // PROBE (temporary, 2026-11-26): remove after the idle-frames diagnosis
                     }
                 }
 
@@ -722,6 +724,7 @@ export namespace Rev {
                 if (element->resolved.hidden) { continue; }
 
                 element->draw(e);
+                Probe::drawCall(); // PROBE (temporary, 2026-11-26): remove after the idle-frames diagnosis
             }
 
             // Post-draw
@@ -729,9 +732,11 @@ export namespace Rev {
 
             shared->canvas->endFrame();
             if (continuousFrames) {
+                Probe::frameRequested("continuous"); // PROBE (temporary, 2026-11-26): remove after the idle-frames diagnosis
                 requestNextFrame();
             }
             if (this->dirty.draw) {
+                Probe::frameRequested("endOfDraw"); // PROBE (temporary, 2026-11-26): remove after the idle-frames diagnosis
                 refresh(e);
             }
         }
@@ -993,6 +998,7 @@ export namespace Rev {
             shared->layoutDirty = true;
             Probe::layoutDirty(Probe::Site::Resize); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
 
+            Probe::frameRequested("onResize"); // PROBE (temporary, 2026-11-26): remove after the idle-frames diagnosis
             this->refresh(event);
         }
 
@@ -1040,6 +1046,7 @@ export namespace Rev {
                 case (NativeWindow::ButtonAction::Release): { this->mouseUp(event); break; }
             }
 
+            Probe::frameRequested("onMouseButton"); // PROBE (temporary, 2026-11-26): remove after the idle-frames diagnosis
             this->refresh(event);
 
             if (event.causedRefresh) {
@@ -1069,6 +1076,7 @@ export namespace Rev {
             }
 
             if (event.causedRefresh) {
+                Probe::frameRequested("onCursorPos"); // PROBE (temporary, 2026-11-26): remove after the idle-frames diagnosis
                 this->refresh(event);
             }
         }
@@ -1086,6 +1094,7 @@ export namespace Rev {
             this->mouseWheel(event);
 
             if (event.causedRefresh) {
+                Probe::frameRequested("onMouseWheel"); // PROBE (temporary, 2026-11-26): remove after the idle-frames diagnosis
                 this->refresh(event);
             }
         }
@@ -1102,6 +1111,7 @@ export namespace Rev {
 
             this->mouseUp(event);
 
+            Probe::frameRequested("onCaptureLost"); // PROBE (temporary, 2026-11-26): remove after the idle-frames diagnosis
             this->refresh(event);
         }
 
@@ -1267,6 +1277,7 @@ export namespace Rev {
             else { this->keyUp(event); }
 
             if (event.causedRefresh) {
+                Probe::frameRequested("onKeyboard"); // PROBE (temporary, 2026-11-26): remove after the idle-frames diagnosis
                 this->refresh(event);
             }
         }
@@ -1287,6 +1298,7 @@ export namespace Rev {
             this->textInput(event);
 
             if (event.causedRefresh) {
+                Probe::frameRequested("onCharacter"); // PROBE (temporary, 2026-11-26): remove after the idle-frames diagnosis
                 this->refresh(event);
             }
         }
