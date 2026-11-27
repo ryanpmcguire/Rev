@@ -17,6 +17,7 @@ export module Rev.Video.Stream;
 export import Rev.Video.Frame;
 import Rev.Video.Textures;
 import Rev.Graphics.Texture;
+import Rev.Core.Demand;
 
 export namespace Rev::Video {
 
@@ -71,16 +72,33 @@ export namespace Rev::Video {
 
         // ---- Supplier side ----
 
-        // A frame with a free buffer of the pool; when every buffer is held, the pool grows by one.
+        // A frame with a free buffer of the pool; else a trimmed slot gets a new buffer;
+        // else the pool grows by one.
         // Dropping the last reference returns the frame to the pool and releases the stream.
         std::shared_ptr<Frame> acquire() {
             Frame* frame = nullptr;
+            size_t probeBuffers = 0;    // PROBE (temporary, 2026-11-26): remove after the frame-hold diagnosis
+            size_t probeFree = 0;       // PROBE (temporary, 2026-11-26): remove after the frame-hold diagnosis
+            size_t emptiedSlot = SIZE_MAX;
             {
                 std::scoped_lock lock(mutex);
+                probeBuffers = buffers.size();
+                probeFree = free.size();
                 if (!free.empty()) {
                     frame = free.back();
                     free.pop_back();
+                } else if (!emptied.empty()) {
+                    emptiedSlot = emptied.back();
+                    emptied.pop_back();
                 }
+            }
+
+            if (!frame && emptiedSlot != SIZE_MAX) {
+                std::vector<unsigned char> buffer(description.bytes());
+                std::scoped_lock lock(mutex);
+                buffers[emptiedSlot] = std::move(buffer);
+                frames[emptiedSlot].pixels = buffers[emptiedSlot].data();
+                frame = &frames[emptiedSlot];
             }
 
             if (!frame) {
@@ -94,7 +112,13 @@ export namespace Rev::Video {
                     count = buffers.size();
                 }
                 dbg("Stream grow key=%s buffers=%zu", key.c_str(), count);
+                // PROBE (temporary, 2026-11-26): remove after the frame-hold diagnosis
+                dbg("[PROBE Stream] grow buffers=%zu free=%zu held=%zu", count, size_t(0), count);
             }
+            // PROBE (temporary, 2026-11-26): remove after the frame-hold diagnosis
+            probeEachSecond(probeBuffers, probeFree);
+
+            recordAndTrim();
 
             frame->revision = 0;
             frame->stamps = {};
@@ -147,6 +171,41 @@ export namespace Rev::Video {
                 dbg("Stream key=%s published=%llu uploaded=%llu neverShown=%llu", key.c_str(),
                     (unsigned long long)logged.published, (unsigned long long)logged.uploaded,
                     (unsigned long long)logged.neverShown);
+            }
+
+            recordAndTrim();
+        }
+
+        // Records how many frames are held now, then frees the free buffers beyond demand.keep().
+        // A freed buffer's slot stays, empty, for acquire to fill again; held buffers never move.
+        // Logs only when something was freed.
+        void recordAndTrim() {
+            double nowMs = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+            std::vector<std::vector<unsigned char>> released;   // destroyed after the lock
+            size_t buffersNow = 0;
+            size_t keptNow = 0;
+            {
+                std::scoped_lock lock(mutex);
+                size_t held = buffers.size() - free.size() - emptied.size();
+                demand.record(nowMs, held);
+                size_t keep = demand.keep(nowMs);
+                while (!free.empty() && held + free.size() > keep) {
+                    Frame* frame = free.back();
+                    free.pop_back();
+                    size_t slot = 0;
+                    while (&frames[slot] != frame) { ++slot; }
+                    released.push_back(std::move(buffers[slot]));
+                    buffers[slot] = std::vector<unsigned char>();
+                    frames[slot].pixels = nullptr;
+                    emptied.push_back(slot);
+                }
+                buffersNow = buffers.size() - emptied.size();
+                keptNow = keep;
+            }
+            if (!released.empty()) {
+                dbg("Stream trim key=%s buffers=%zu kept=%zu freed=%zu", key.c_str(),
+                    buffersNow, keptNow, released.size());
             }
         }
 
@@ -243,11 +302,30 @@ export namespace Rev::Video {
             return nullptr;
         }
 
+        // PROBE (temporary, 2026-11-26): remove after the frame-hold diagnosis.
+        // Supplier thread: once per second, when the counts changed, logs buffers / free / held
+        // as they stood before this acquire.
+        double probeAtMs = 0;
+        size_t probeLastBuffers = 0;
+        size_t probeLastFree = 0;
+        void probeEachSecond(size_t buffersNow, size_t freeNow) {
+            double nowMs = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+            if (nowMs - probeAtMs < 1000.0) { return; }
+            if (buffersNow == probeLastBuffers && freeNow == probeLastFree) { return; }
+            probeAtMs = nowMs;
+            probeLastBuffers = buffersNow;
+            probeLastFree = freeNow;
+            dbg("[PROBE Stream] buffers=%zu free=%zu held=%zu", buffersNow, freeNow, buffersNow - freeNow);
+        }
+
         // ---- State behind `mutex` (any thread takes it, briefly; never across an upload) ----
         mutable std::mutex mutex;
         std::deque<std::vector<unsigned char>> buffers;   // the pool's pixels; a deque never moves them
         std::deque<Frame> frames;                         // one per buffer, pointing at it
-        std::vector<Frame*> free;                         // frames no reference holds
+        std::vector<Frame*> free;                         // frames no reference holds, buffer allocated
+        std::vector<size_t> emptied;                      // slots whose buffer was trimmed away
+        Core::Demand demand;                              // held frames lately, and so how many to keep
         std::shared_ptr<const Frame> newest;              // the latest published frame
         uint64_t revision = 0;                            // revisions handed out so far
         uint64_t shownRevision = 0;                       // the newest revision any context uploaded
