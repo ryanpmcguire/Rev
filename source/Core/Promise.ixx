@@ -504,6 +504,12 @@ private:
 // the original typed promises continue to own and expose their results.
 class PromiseGroup {
 public:
+    PromiseGroup() = default;
+    PromiseGroup(std::initializer_list<Promise<void>> list) {
+        for (const auto& p : list) {
+            add(p);
+        }
+    }
     // `source` names the member in the group's Error ("HomeCamera").
     template<typename T> void add(Promise<T> promise, std::string source = {}) {
         members.push_back(asVoid(std::move(promise)));
@@ -546,6 +552,10 @@ private:
 };
 
 namespace Async {
+inline Promise<void> WaitAll(std::initializer_list<Promise<void>> promises) {
+    PromiseGroup group(promises);
+    co_await group.all();
+}
 struct SwitchExecutor {
     AsyncExecutor target;
     bool await_ready() const noexcept { return PromiseManager::currentExecutor() == target; }

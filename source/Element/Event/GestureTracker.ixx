@@ -7,7 +7,7 @@ module;
 
 export module Rev.Element.Event.GestureTracker;
 
-import Rev.Element.Event;
+export import Rev.Element.Event;
 
 export namespace Rev::Element {
 

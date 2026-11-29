@@ -25,6 +25,7 @@ import Rev.Core.Rect;
 import Rev.Core.Resource;
 import Rev.Core.Observable;
 import Rev.Core.Font;
+import Rev.Core.FontAtlas;
 
 import Rev.Primitive.Text;
 import Rev.Primitive.Lines;

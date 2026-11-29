@@ -22,7 +22,7 @@ export namespace Rev::Primitives {
 
     struct Video : public Primitive {
 
-        inline static Shared shared;
+        inline static Core::Shared shared;
         inline static Pipeline* pipeline = nullptr;
 
         VertexBuffer* vertices = nullptr;

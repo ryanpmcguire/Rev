@@ -1,0 +1,1 @@
+- [S1 preview, planning only](project_s1_preview.md) — Exposures activity wired 2026-11-25 as a preview; Run disabled until the user's OK

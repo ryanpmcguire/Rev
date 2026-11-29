@@ -14,6 +14,8 @@ export module Rev.Core.Probe;
 
 export namespace Rev::Probe {
 
+    inline constexpr bool enabled = false;
+
     enum class Site { StyleDiff, TextContent, TextMinContent, AnimatesLayout, ChildAdd, ChildRemove, ChildMove, Scroll, Resize, Count };
 
     inline const char* siteNames[] = { "style", "textContent", "textMin", "anim", "add", "remove", "move", "scroll", "resize" };
@@ -43,11 +45,11 @@ export namespace Rev::Probe {
     inline Counters counters;
 
     // PROBE (temporary, 2026-11-26): remove after the idle-frames diagnosis
-    inline void frameRequested(const char* site) { counters.frameBy[site]++; }
-    inline void iconicFrame() { counters.iconic++; }
-    inline void drawCall() { counters.draws++; }
-    inline void stencilDraw() { counters.stencils++; }
-    inline void stencilClear() { counters.clears++; }
+    inline void frameRequested(const char* site) { if constexpr (!enabled) return; counters.frameBy[site]++; }
+    inline void iconicFrame() { if constexpr (!enabled) return; counters.iconic++; }
+    inline void drawCall() { if constexpr (!enabled) return; counters.draws++; }
+    inline void stencilDraw() { if constexpr (!enabled) return; counters.stencils++; }
+    inline void stencilClear() { if constexpr (!enabled) return; counters.clears++; }
     inline std::chrono::steady_clock::time_point lastPrint = std::chrono::steady_clock::now();
 
     // Refresh chain: the element that started it, and how deep we are.
@@ -61,6 +63,7 @@ export namespace Rev::Probe {
     }
 
     inline void layoutDirty(Site site, const std::string& name, const char* type) {
+        if constexpr (!enabled) return;
         counters.dirty[int(site)]++;
         if (site == Site::StyleDiff || site == Site::TextContent) {
             counters.dirtyBy[label(name, type)]++;
@@ -80,14 +83,16 @@ export namespace Rev::Probe {
     inline void primitivesPass(bool walked, long count) { if (walked) { counters.primsWalked += count; } else { counters.primsQueued += count; } }
 
     inline void refreshEnter(const std::string& name, const char* type) {
+        if constexpr (!enabled) return;
         if (refreshDepth == 0) { refreshOrigin = label(name, type); }
         refreshDepth++;
     }
 
-    inline void refreshLeave() { refreshDepth--; }
+    inline void refreshLeave() { if constexpr (!enabled) return; refreshDepth--; }
 
     // The chain reached the window (a frame request).
     inline void refreshReached() {
+        if constexpr (!enabled) return;
         counters.refreshes++;
         if (refreshDepth == 0) { counters.refreshBy["(window)"]++; }
         else { counters.refreshBy[refreshOrigin]++; }
@@ -112,6 +117,7 @@ export namespace Rev::Probe {
 
     // Count a frame; print and reset once a second.
     inline void frame() {
+        if constexpr (!enabled) return;
         counters.frames++;
         auto now = std::chrono::steady_clock::now();
         if (now - lastPrint < std::chrono::seconds(1)) { return; }

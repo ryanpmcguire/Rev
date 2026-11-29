@@ -112,11 +112,7 @@ export namespace Rev::Video {
                     count = buffers.size();
                 }
                 dbg("Stream grow key=%s buffers=%zu", key.c_str(), count);
-                // PROBE (temporary, 2026-11-26): remove after the frame-hold diagnosis
-                dbg("[PROBE Stream] grow buffers=%zu free=%zu held=%zu", count, size_t(0), count);
             }
-            // PROBE (temporary, 2026-11-26): remove after the frame-hold diagnosis
-            probeEachSecond(probeBuffers, probeFree);
 
             recordAndTrim();
 
@@ -289,7 +285,6 @@ export namespace Rev::Video {
                     timing.captureToUploadMs = nowMs - frame->stamps.capturedAtMs;
                 }
             }
-            dbg("Stream upload rev=%llu ctx=%p", (unsigned long long)frame->revision, context);
             return textures->current();
         }
 
