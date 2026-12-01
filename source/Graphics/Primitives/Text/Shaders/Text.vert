@@ -22,6 +22,12 @@ layout(std140, binding = 2) uniform GlyphData {
     CharVertex glyphs[144 * 6];
 };
 
+// The group transform (see Group.ixx). Identity outside any group.
+layout(std140, binding = 4) uniform Group { vec4 r0; vec4 r1; };
+vec2 place(vec2 p) {
+    return vec2(dot(r0.xy, p) + r0.w, dot(r1.xy, p) + r1.w);
+}
+
 out vec2 fragUV;
 
 void main() {
@@ -35,5 +41,5 @@ void main() {
     fragUV = v.uv;
 
     vec2 worldPos = iPosition.xy + v.pos;
-    gl_Position = uProjection * vec4(worldPos, 0.0, 1.0);
+    gl_Position = uProjection * vec4(place(worldPos), 0.0, 1.0);
 }

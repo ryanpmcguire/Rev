@@ -187,6 +187,25 @@ export namespace Rev::Core {
             listen(listenerKey(func), owner, listener, true);
         }
 
+        template<typename Enum> requires std::is_enum_v<Enum>
+        static ListenerKey enumKey(Enum value) {
+            ListenerKey key{};
+            static_assert(sizeof(value) <= ListenerKeySize);
+            std::memcpy(key.data(), &value, sizeof(value));
+            return key;
+        }
+
+        template<typename Enum> requires std::is_enum_v<Enum>
+        void listen(Enum channel, void* owner, const std::function<void(EventType&)>& listener) {
+            listen(enumKey(channel), owner, listener, false);
+        }
+
+        template<typename Enum> requires std::is_enum_v<Enum>
+        void listenMain(Enum channel, void* owner, const std::function<void(EventType&)>& listener) {
+            static_assert(std::is_copy_constructible_v<EventType>);
+            listen(enumKey(channel), owner, listener, true);
+        }
+
         // Unsubscribe
         //--------------------------------------------------
 
@@ -271,6 +290,11 @@ export namespace Rev::Core {
         template<typename Owner>
         void tell(void (Owner::*func)(EventType&), EventType& event) {
             tell(listenerKey(func), event);
+        }
+
+        template<typename Enum> requires std::is_enum_v<Enum>
+        void tell(Enum channel, EventType& event) {
+            tell(enumKey(channel), event);
         }
     };
 }
