@@ -119,3 +119,11 @@ When in doubt, **do less and trust the framework.** Almost every Rev bug an agen
 introduces is from doing too much — rebuilding instead of reflecting, observing instead of
 refreshing, hand-tracking instead of reading a flag, gating instead of measuring. The
 idiomatic Rev solution is usually the *smaller* one.
+
+
+---
+
+## Known Quirks and Bugs
+
+- **`size.min.width` on content-fit (`Shrink` / auto) containers:** Setting `.size = { .min = { .width = ... } }` (with or without `.width = Shrink()`) on a container can prevent the container from re-expanding past its initial layout width when a child's `min.width` grows dynamically after the first pass (e.g. pseudo-table key column alignment). Leaving `.size` unset on the container allows it to re-expand cleanly to fit its children.
+- **Heap-allocated `Rev::Appearance::Style` members:** Always value-initialize (`Rev::Appearance::Style myStyle{};`), never default-initialize (`Rev::Appearance::Style myStyle;`), so unset fields (such as `text.font` / `Wrap`) are zeroed rather than left as uninitialized heap memory.
