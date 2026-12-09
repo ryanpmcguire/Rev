@@ -664,7 +664,9 @@ export namespace Rev {
                 // Ensure we don't run twice for the same element
                 if (back && back != this) {
 
-                    if (element->resolved.depth <= back->resolved.depth) {
+                    // Every clip this element has left (nested Overflow::Hide
+                    // boxes can end together), not only the innermost.
+                    while (back && back != this && element->resolved.depth <= back->resolved.depth) {
 
                         // Pop back, get new size
                         stencilStack.pop_back();
