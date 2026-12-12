@@ -24,11 +24,16 @@ export namespace Rev::Graphics {
             Trilinear               = GL_LINEAR_MIPMAP_LINEAR
         };
 
+        // Storage precision. Half stores GL_RGBA16F (4 channels only) and
+        // uploads from float (GL_FLOAT) pixels.
+        enum class Precision { Byte, Half };
+
         unsigned char* data = nullptr;
         size_t width, height;
         size_t channels;
         size_t size = 0;
         Filter filter;
+        Precision precision = Precision::Byte;
 
         GLuint id = 0;
         void* context = nullptr;
@@ -43,6 +48,9 @@ export namespace Rev::Graphics {
             size_t channels = 4;
 
             Filter filter = Filter::Nearest;
+
+            // Half: data points at width*height*4 floats (or is null).
+            Precision precision = Precision::Byte;
         };
 
         // Create
@@ -55,11 +63,17 @@ export namespace Rev::Graphics {
             width = params.width; height = params.height;
             channels = params.channels;
             filter = params.filter;
+            precision = params.precision;
 
             // Determine format
             GLenum format = GL_RED;
             GLenum internalFormat = GL_R8;
-            if (channels == 1) { format = GL_RED; internalFormat = GL_R8; }
+            GLenum type = GL_UNSIGNED_BYTE;
+            if (precision == Precision::Half) {
+                if (channels != 4) { throw std::runtime_error("[Texture] Half precision needs 4 channels"); }
+                format = GL_RGBA; internalFormat = GL_RGBA16F; type = GL_FLOAT;
+            }
+            else if (channels == 1) { format = GL_RED; internalFormat = GL_R8; }
             else if (channels == 3) { format = GL_RGB; internalFormat = GL_RGB8; }
             else if (channels == 4) { format = GL_RGBA; internalFormat = GL_RGBA8; }
             else { throw std::runtime_error("[Texture] Unsupported channel count"); }
@@ -81,7 +95,7 @@ export namespace Rev::Graphics {
                 GL_TEXTURE_2D, 0, static_cast<GLint>(internalFormat),
                 static_cast<GLsizei>(width),
                 static_cast<GLsizei>(height),
-                0, format, GL_UNSIGNED_BYTE, data
+                0, format, type, data
             );
 
             glPixelStorei(GL_UNPACK_ALIGNMENT, previousUnpackAlignment);
@@ -221,6 +235,35 @@ export namespace Rev::Graphics {
                 static_cast<GLsizei>(width),
                 static_cast<GLsizei>(height),
                 format, GL_UNSIGNED_BYTE, pixels
+            );
+
+            if (usesMipmaps(filter)) { glGenerateMipmap(GL_TEXTURE_2D); }
+
+            glPixelStorei(GL_UNPACK_ALIGNMENT, previousUnpackAlignment);
+            glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(previousTextureBinding));
+            glActiveTexture(static_cast<GLenum>(previousActiveTexture));
+        }
+
+        // Half-precision counterpart of update(): width*height*4 floats.
+        void update(const float* pixels) {
+
+            if (!pixels || !id || width == 0 || height == 0 || precision != Precision::Half) { return; }
+
+            GLint previousUnpackAlignment = 4;
+            GLint previousActiveTexture = 0;
+            GLint previousTextureBinding = 0;
+            glGetIntegerv(GL_UNPACK_ALIGNMENT, &previousUnpackAlignment);
+            glGetIntegerv(GL_ACTIVE_TEXTURE, &previousActiveTexture);
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousTextureBinding);
+
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, id);
+            glTexSubImage2D(
+                GL_TEXTURE_2D, 0, 0, 0,
+                static_cast<GLsizei>(width),
+                static_cast<GLsizei>(height),
+                GL_RGBA, GL_FLOAT, pixels
             );
 
             if (usesMipmaps(filter)) { glGenerateMipmap(GL_TEXTURE_2D); }

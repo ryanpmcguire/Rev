@@ -3,6 +3,7 @@ module;
 
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <ctime>
 #include <chrono>
@@ -13,6 +14,7 @@ import Rev.Graphics.Canvas;
 import Rev.GlobalTime;
 import Rev.Core.Pos;
 import Rev.Appearance;
+import Rev.InputHistory;
 
 export namespace Rev::Element {
 
@@ -187,9 +189,45 @@ export namespace Rev::Element {
         Mouse mouse;
         Keyboard keyboard;
 
+        // Files dropped onto the window (read only in fileDrop).
+        // (Not named File: Clever treats File("...") as its resource marker.)
+        struct DroppedFiles {
+            std::vector<std::wstring> paths;
+            Pos pos;
+        };
+
+        DroppedFiles file;
+
+        // A context menu request (read only in contextMenuRequested). pos is window-local
+        // logical, screenPos physical px. keyboard: Shift+F10 / Menu key, where
+        // pos is the cursor if inside the window, else the window's origin.
+        struct ContextMenuRequest {
+            Pos pos;
+            Pos screenPos;
+            bool keyboard = false;
+        };
+
+        ContextMenuRequest menu;
+
         bool propagate = true;
         bool causedRefresh = false;
+
+        // True only on the mouseUp the window synthesises when it loses mouse
+        // capture mid-drag (Window::onCaptureLost): the user did not release.
+        // A gesture that must not commit on capture loss checks it and rolls back.
+        bool cancelled = false;
         uint64_t firstTime = 0; uint64_t time = 0;
+
+        // When the OS generated the current input (mouse move/button/wheel, key),
+        // in microseconds on a monotonic clock; non-decreasing across inputs.
+        // `time` above is the dispatch time in ms. Use inputUs for speed (delta
+        // position over delta inputUs). 0 = the platform does not stamp it yet.
+        uint64_t inputUs = 0;
+
+        // The dispatching window's rolling input history (~1 s), including the
+        // current input as its newest record. Read it with a cursor you keep
+        // (InputHistory::since). Null when no window dispatched this event.
+        const Rev::InputHistory* inputHistory = nullptr;
         int id = 0;
 
         Graphics::Canvas* canvas;
@@ -202,6 +240,7 @@ export namespace Rev::Element {
             time = GlobalTime::CurrentMs();
             propagate = true;
             causedRefresh = false;
+            cancelled = false;
 
             mouse.cursor = Appearance::Cursor::Unset;
         }

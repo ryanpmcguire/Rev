@@ -46,7 +46,7 @@ export namespace Rev::Core {
             std::lock_guard lock(ticketMutex);
             return liveTickets.contains(owner);
         }
-
+    private:
         static inline std::mutex ticketMutex;
         static inline std::uint64_t ticketsIssued = 0;
         static inline std::unordered_set<void*> liveTickets;
@@ -59,8 +59,9 @@ export namespace Rev::Core {
         using ListenerKey = std::array<std::byte, ListenerKeySize>;
 
         // One subscription: the callback plus the address of whoever registered
-        // it (its `this`). The owner is how a subscriber later unsubscribes -- a
-        // single pointer per listener, no extra allocation.
+        // it (its `this`, or a ticket from newTicket()). The owner is how a
+        // subscriber later unsubscribes -- a single pointer per listener, no
+        // extra allocation. It is only compared, never dereferenced.
         struct Listener {
             void* owner = nullptr;
             std::function<void(EventType&)> fn;
@@ -210,7 +211,7 @@ export namespace Rev::Core {
         //--------------------------------------------------
 
         // Queue removal of every listener registered by `owner`. A subscriber calls this
-        // with its own `this` as it is destroyed; a listener may even call it from inside
+        // with its own `this` (or its ticket) as it is destroyed; a listener may even call it from inside
         // its own callback. Removal is always deferred (drained at the next tell(), before
         // it walks), so it never disturbs a dispatch in flight or holds a dangling callback.
         void unsubscribe(void* owner) {

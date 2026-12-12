@@ -22,6 +22,7 @@ import Rev.Appearance;
 import Rev.Element.Event;
 
 import Rev.NativeWindow;
+import Rev.InputHistory;
 import Rev.Graphics.Canvas;
 
 import Rev.Core.Resource;
@@ -75,6 +76,17 @@ export namespace Rev {
             bool minimizeButton = true;
             bool maximizeButton = true;
 
+            // Popup flags (see NativeWindow::Details). hidden: show later with
+            // showNoActivate after placing with setRect.
+            bool hidden = false;
+            bool topmost = false;
+            bool noActivate = false;
+            bool clickThrough = false;
+
+            // On deactivation, unwind the whole focus chain (fields commit through
+            // onLoseFocus). False keeps focus window-local across window switches.
+            bool releaseFocusOnDefocus = true;
+
             std::string display = "";
 
             NativeWindow::Size nativeSize() const {
@@ -96,7 +108,11 @@ export namespace Rev {
                     .closeButton = closeButton,
                     .minimizeButton = minimizeButton,
                     .maximizeButton = maximizeButton,
-                    .nativeFrameless = nativeFrameless
+                    .nativeFrameless = nativeFrameless,
+                    .hidden = hidden,
+                    .topmost = topmost,
+                    .noActivate = noActivate,
+                    .clickThrough = clickThrough
                 };
             }
         };
@@ -107,6 +123,9 @@ export namespace Rev {
         // Native windowing
         NativeWindow* window = nullptr;
         Details details;
+
+        // Rolling record of this window's input (~1 s); see InputHistory.ixx.
+        InputHistory inputHistory;
 
         bool shouldClose = false;
 
@@ -706,7 +725,9 @@ export namespace Rev {
                 // Ensure we don't run twice for the same element
                 if (back && back != this) {
 
-                    if (element->resolved.depth <= back->resolved.depth) {
+                    // Every clip this element has left (nested Overflow::Hide
+                    // boxes can end together), not only the innermost.
+                    while (back && back != this && element->resolved.depth <= back->resolved.depth) {
 
                         // Pop back, get new size
                         stencilStack.pop_back();
@@ -753,6 +774,29 @@ export namespace Rev {
             show();
         }
 
+        // Show without activation or focus (a Details::hidden window, placed
+        // with setRect first). The owner keeps activation and keyboard.
+        void showNoActivate() {
+            if (window) { window->showNoActivate(); }
+        }
+
+        // Hold mouse capture with no button down: every mouse message on the
+        // desktop reaches this window's normal dispatch (root mouseDown/Up/Move
+        // run for every message; e.mouse.screenPos is the screen position, and
+        // e.mouse.pos lies outside the root when the pointer is outside). Ends
+        // with releaseHeldCapture, or when the OS takes it: onHeldCaptureLost.
+        void holdCapture() {
+            if (window) { window->holdCapture(); }
+        }
+
+        void releaseHeldCapture() {
+            if (window) { window->releaseHeldCapture(); }
+        }
+
+        bool holdsCapture() const {
+            return window && window->heldCapture;
+        }
+
         // Hide (iconify) window
         void minimize() {
 
@@ -764,6 +808,13 @@ export namespace Rev {
 
         void setSize(int width, int height) {
             this->window->setSize(width, height);
+        }
+
+        // Cap this window's paint rate (0 = unlimited, the default). Requests
+        // sooner than 1/hz after the last paint coalesce into one deferred frame.
+        // Windows only; Linux and macOS store the value and do not cap.
+        void setMaxFrameRate(int hz) {
+            if (window) { window->setMaxFrameRate(hz); }
         }
 
         void setPos(int x, int y) {
@@ -892,6 +943,9 @@ export namespace Rev {
                 window = (NativeWindow*)event.subject;
             }
 
+            this->event.inputHistory = &inputHistory;
+            recordInput(event);
+
             switch (event.type) {
 
                 case (WinEvent::Create): { this->onOpen(); break; }
@@ -914,6 +968,20 @@ export namespace Rev {
                     this->event.mouse.lb.release();
                     this->event.mouse.mb.release();
                     this->event.mouse.rb.release();
+                    if (details.releaseFocusOnDefocus) {
+                        // Deepest first, so each loseFocus finds no focused child
+                        // (its own recursion would skip children still flagged hit).
+                        auto release = [this](auto& self, Element& el) -> void {
+                            for (Element* pChild : el.children) {
+                                if (pChild->targetFlags.focus) { self(self, *pChild); }
+                            }
+                            this->event.propagate = true;
+                            el.loseFocus(this->event);
+                        };
+                        for (Element* pChild : this->children) {
+                            if (pChild->targetFlags.focus) { release(release, *pChild); }
+                        }
+                    }
                     this->onDefocus();
                     break;
                 }
@@ -927,20 +995,180 @@ export namespace Rev {
 
                 case (WinEvent::Paint): { this->draw(this->event); break; }
 
-                case (WinEvent::MouseMove): { this->onCursorPos(event.c, event.d); break; }
-                case (WinEvent::MouseButton): { this->onMouseButton(event.a, event.b, event.c, event.d); break; }
-                case (WinEvent::MouseWheel): { this->onMouseWheel(event.c, event.d); break; }
+                case (WinEvent::MouseMove): { this->event.inputUs = event.inputUs; this->onCursorPos(event.c, event.d); break; }
+                case (WinEvent::MouseButton): { this->event.inputUs = event.inputUs; this->onMouseButton(event.a, event.b, event.c, event.d); break; }
+                case (WinEvent::MouseWheel): { this->event.inputUs = event.inputUs; this->onMouseWheel(event.c, event.d); break; }
                 case (WinEvent::CaptureLost): { this->onCaptureLost(); break; }
 
-                case (WinEvent::Keyboard): { this->onKeyboard(event.a, event.b); break; }
+                case (WinEvent::Keyboard): { this->event.inputUs = event.inputUs; this->onKeyboard(event.a, event.b); break; }
                 case (WinEvent::Character): { this->onCharacter(event.a); break; }
+                case (WinEvent::FileDrop): { this->onFileDropped(event); break; }
+                case (WinEvent::ContextMenu): { this->onContextMenuRequest(event); break; }
+                case (WinEvent::HeldCaptureLost): { this->onHeldCaptureLost(); break; }
                 case (WinEvent::Null):
                 case (WinEvent::Clear): { break; }
             }
         }
 
+        // Input history: append what the OS reported, before dispatch, so the
+        // handler of this input already sees it as the newest record. Modifiers
+        // are those held before this input applies. Records only; dispatch is
+        // unchanged.
+        void recordInput(const WinEvent& e) {
+
+            InputRecord r;
+            r.inputUs = e.inputUs;
+            r.modifiers =
+                (this->event.keyboard.ctrl ? InputRecord::Ctrl : 0) |
+                (this->event.keyboard.shift ? InputRecord::Shift : 0) |
+                (this->event.keyboard.alt ? InputRecord::Alt : 0);
+
+            switch (e.type) {
+
+                case (WinEvent::MouseMove): {
+
+                    if (const auto* folded = static_cast<const WinMovePoints*>(e.data)) {
+                        for (size_t i = 0; i < folded->count; ++i) {
+                            const WinMovePoint& p = folded->points[i];
+                            InputRecord m = r;
+                            Pos local = screenToLocal(float(p.x), float(p.y));
+                            m.x = local.x; m.y = local.y;
+                            m.inputUs = p.inputUs;
+                            inputHistory.record(m);
+                        }
+                    }
+
+                    Pos local = screenToLocal(float(e.c), float(e.d));
+                    r.x = local.x; r.y = local.y;
+                    inputHistory.record(r);
+                    break;
+                }
+
+                case (WinEvent::MouseButton): {
+                    r.kind = e.b ? InputRecord::Kind::ButtonDown : InputRecord::Kind::ButtonUp;
+                    r.code = static_cast<int32_t>(e.a);
+                    Pos local = screenToLocal(float(e.c), float(e.d));
+                    r.x = local.x; r.y = local.y;
+                    inputHistory.record(r);
+                    break;
+                }
+
+                case (WinEvent::MouseWheel): {
+                    r.kind = InputRecord::Kind::Wheel;
+                    r.x = this->event.mouse.pos.x; r.y = this->event.mouse.pos.y;
+                    r.wheelX = float(e.c); r.wheelY = float(e.d);
+                    inputHistory.record(r);
+                    break;
+                }
+
+                case (WinEvent::Keyboard): {
+                    r.kind = e.b ? InputRecord::Kind::KeyDown : InputRecord::Kind::KeyUp;
+                    r.code = static_cast<int32_t>(e.a);
+                    r.x = this->event.mouse.pos.x; r.y = this->event.mouse.pos.y;
+                    inputHistory.record(r);
+                    break;
+                }
+
+                default: { break; }
+            }
+        }
+
+        // File drop (self-contained: own hit test, own Event copy; touches no
+        // targetFlags and no input state of this->event)
+        //--------------------------------------------------
+
+        // The topmost visible element under pos, then its ancestors; deepest
+        // first. Same sources as setTargets (drawList, else bottomUp), hidden
+        // skipped. Rebuilt from the live tree on every drop, never cached.
+        std::vector<Element*> fileHitChain(Pos pos) {
+
+            std::vector<Element*> chain;
+
+            calculateQueues();
+            if (!topDown.empty()) { calcDrawList(); }
+
+            Element* top = nullptr;
+
+            if (drawList.empty()) {
+                for (Element* element : bottomUp) {
+                    if (element->resolved.hidden) { continue; }
+                    if (element->contains(pos)) { top = element; break; }
+                }
+            }
+
+            for (Element* element : drawList) {
+
+                Element& elem = *element;
+
+                if (elem.resolved.hidden) { continue; }
+                if (!elem.contains(pos)) { continue; }
+
+                top = element; // later in drawList = painted above
+            }
+
+            for (Element* e = top; e; e = e->parent) {
+                chain.push_back(e);
+                if (e->parent == e) { break; }
+            }
+
+            if (chain.empty() || chain.back() != this) { chain.push_back(this); }
+
+            return chain;
+        }
+
+        void onFileDropped(WinEvent& winEvent) {
+
+            if (!winEvent.data) { return; }
+
+            Event drop = this->event;
+            drop.file.paths = *static_cast<const std::vector<std::wstring>*>(winEvent.data);
+            drop.file.pos = screenToLocal((float)winEvent.c, (float)winEvent.d);
+            drop.propagate = true;
+
+            for (Element* element : fileHitChain(drop.file.pos)) {
+                element->fileDrop(drop);
+                if (!drop.propagate) { break; }
+            }
+
+            refresh(this->event);
+        }
+
+        // Context menu request (self-contained like file drop: own Event copy,
+        // the same hit chain, no targetFlags or input state touched). The
+        // keyboard form targets the element under the cursor when the cursor is
+        // inside this window, else this window alone.
+        void onContextMenuRequest(WinEvent& winEvent) {
+
+            Event request = this->event;
+            request.menu.screenPos = { (float)winEvent.c, (float)winEvent.d };
+            request.menu.pos = screenToLocal((float)winEvent.c, (float)winEvent.d);
+            request.menu.keyboard = winEvent.a != 0;
+            request.propagate = true;
+
+            std::vector<Element*> chain;
+
+            if (request.menu.keyboard && !this->contains(request.menu.pos)) {
+                request.menu.pos = { 0, 0 };
+                chain.push_back(this);
+            }
+            else {
+                chain = fileHitChain(request.menu.pos);
+            }
+
+            for (Element* element : chain) {
+                element->contextMenuRequested(request);
+                if (!request.propagate) { break; }
+            }
+
+            refresh(this->event);
+        }
+
         // Overridable callbacks
         //--------------------------------------------------
+
+        // Held capture (holdCapture) was taken away by the OS or another window.
+        virtual void onHeldCaptureLost() {
+        }
 
         virtual void onOpen() {
             //dbg("[Window] Open");
@@ -1036,10 +1264,16 @@ export namespace Rev {
             switch (button) {
                 case (NativeWindow::MouseButton::Left): { event.mouse.lb.set(action, event.mouse.pos); break; }
                 case (NativeWindow::MouseButton::Right): { event.mouse.rb.set(action, event.mouse.pos); break; }
+                case (NativeWindow::MouseButton::Middle): { event.mouse.mb.set(action, event.mouse.pos); break; }
             }
 
             switch (action) {
                 case (NativeWindow::ButtonAction::Press): {
+                    // A press outside this window's focused text releases it before
+                    // dispatch, even if the hit element stops propagation.
+                    if (shared && shared->focusedText && !shared->focusedText->targetFlags.hit) {
+                        shared->focusedText->loseFocus(event);
+                    }
                     this->mouseDown(event);
                     break;
                 }
@@ -1107,10 +1341,12 @@ export namespace Rev {
             event.mouse.rb.set(NativeWindow::ButtonAction::Release, event.mouse.pos);
 
             event.resetBeforeDispatch();
+            event.cancelled = true;
             this->setTargets(event);
 
             this->mouseUp(event);
 
+            event.cancelled = false;
             Probe::frameRequested("onCaptureLost"); // PROBE (temporary, 2026-11-26): remove after the idle-frames diagnosis
             this->refresh(event);
         }
@@ -1210,6 +1446,42 @@ export namespace Rev {
                 case (NativeWindow::Key::Delete): { event.keyboard.key = "delete"; break; }
                 case (NativeWindow::Key::Escape): { event.keyboard.key = "escape"; break; }
                 case (NativeWindow::Key::Tab): { event.keyboard.key = "tab"; break; }
+
+                case (NativeWindow::Key::Home): { event.keyboard.key = "home"; break; }
+                case (NativeWindow::Key::End): { event.keyboard.key = "end"; break; }
+                case (NativeWindow::Key::PageUp): { event.keyboard.key = "pageup"; break; }
+                case (NativeWindow::Key::PageDown): { event.keyboard.key = "pagedown"; break; }
+                case (NativeWindow::Key::Insert): { event.keyboard.key = "insert"; break; }
+
+                case (NativeWindow::Key::F1): { event.keyboard.key = "f1"; break; }
+                case (NativeWindow::Key::F2): { event.keyboard.key = "f2"; break; }
+                case (NativeWindow::Key::F3): { event.keyboard.key = "f3"; break; }
+                case (NativeWindow::Key::F4): { event.keyboard.key = "f4"; break; }
+                case (NativeWindow::Key::F5): { event.keyboard.key = "f5"; break; }
+                case (NativeWindow::Key::F6): { event.keyboard.key = "f6"; break; }
+                case (NativeWindow::Key::F7): { event.keyboard.key = "f7"; break; }
+                case (NativeWindow::Key::F8): { event.keyboard.key = "f8"; break; }
+                case (NativeWindow::Key::F9): { event.keyboard.key = "f9"; break; }
+                case (NativeWindow::Key::F10): { event.keyboard.key = "f10"; break; }
+                case (NativeWindow::Key::F11): { event.keyboard.key = "f11"; break; }
+                case (NativeWindow::Key::F12): { event.keyboard.key = "f12"; break; }
+
+                case (NativeWindow::Key::Minus):
+                case (NativeWindow::Key::NumpadSub): { event.keyboard.key = "-"; break; }
+                case (NativeWindow::Key::Equals): { event.keyboard.key = "="; break; }
+                case (NativeWindow::Key::NumpadAdd): { event.keyboard.key = "+"; break; }
+                case (NativeWindow::Key::NumpadMul): { event.keyboard.key = "*"; break; }
+                case (NativeWindow::Key::Slash):
+                case (NativeWindow::Key::NumpadDiv): { event.keyboard.key = "/"; break; }
+                case (NativeWindow::Key::Period):
+                case (NativeWindow::Key::NumpadDecimal): { event.keyboard.key = "."; break; }
+                case (NativeWindow::Key::Comma): { event.keyboard.key = ","; break; }
+                case (NativeWindow::Key::Semicolon): { event.keyboard.key = ";"; break; }
+                case (NativeWindow::Key::Apostrophe): { event.keyboard.key = "'"; break; }
+                case (NativeWindow::Key::Grave): { event.keyboard.key = "`"; break; }
+                case (NativeWindow::Key::Backslash): { event.keyboard.key = "\\"; break; }
+                case (NativeWindow::Key::LeftBracket): { event.keyboard.key = "["; break; }
+                case (NativeWindow::Key::RightBracket): { event.keyboard.key = "]"; break; }
 
                 case (NativeWindow::Key::Enter):
                 case (NativeWindow::Key::NumpadEnter): { event.keyboard.key = "enter"; break; }

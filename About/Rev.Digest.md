@@ -91,3 +91,5 @@ mistakes). Start with the README.
 @../../Rev/src/Window.ixx
 @../../Rev/source/OS/Application/Application.win.ixx
 @../../Rev/source/OS/Window/NativeWindow.win.ixx
+@../../Rev/source/OS/Window/InputHistory.ixx
+@../../Rev/source/OS/Window/ReadMe/Rev.OS.InputHistory.md
