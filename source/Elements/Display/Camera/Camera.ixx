@@ -198,7 +198,10 @@ export namespace Rev::Element {
             // so it always describes what data.rect draws.
             if (frameWidth > 0 && frameHeight > 0 && rect.w > 0 && rect.h > 0) {
 
-                const float sourceAspect = static_cast<float>(frameWidth) / static_cast<float>(frameHeight);
+                const float sourceAspect =
+                    (video->settings.homography.enabled && video->settings.homography.aspectRatio > 1e-4f)
+                        ? video->settings.homography.aspectRatio
+                        : (static_cast<float>(frameWidth) / static_cast<float>(frameHeight));
                 const float targetAspect = rect.w / rect.h;
 
                 if (params.fit == Fit::Contain) {

@@ -15,7 +15,11 @@ struct Data {
     float4 outputBlack;
     float4 outputWhite;
     uint pixelFormat;
-    float padding0, padding1, padding2;
+    uint useHomography;
+    float padding1, padding2;
+    float4 uvH0;
+    float4 uvH1;
+    float4 uvH2;
 };
 struct VertexOut {
     float4 position [[position]];
@@ -45,7 +49,20 @@ fragment float4 fragment_main(
     texture2d<float> videoTexture [[texture(0)]],
     sampler videoSampler [[sampler(0)]]) {
 
-    float4 color = videoTexture.sample(videoSampler, in.uv);
+    float2 sampleUV = in.uv;
+    if (data.useHomography != 0u) {
+        float3 q = float3(in.uv, 1.0);
+        float pw = dot(data.uvH2.xyz, q);
+        if (abs(pw) <= 1e-6) {
+            return float4(0.0, 0.0, 0.0, data.opacity);
+        }
+        sampleUV = float2(dot(data.uvH0.xyz, q), dot(data.uvH1.xyz, q)) / pw;
+        if (sampleUV.x < 0.0 || sampleUV.x > 1.0 || sampleUV.y < 0.0 || sampleUV.y > 1.0) {
+            return float4(0.0, 0.0, 0.0, data.opacity);
+        }
+    }
+
+    float4 color = videoTexture.sample(videoSampler, sampleUV);
     if (data.pixelFormat == 1u) {
         color = float4(color.rrr, 1.0);
     }

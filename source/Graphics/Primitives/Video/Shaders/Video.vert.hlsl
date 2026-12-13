@@ -19,7 +19,11 @@ cbuffer Data : register(b1) {
     float4 outputBlack;
     float4 outputWhite;
     uint pixelFormat;
-    float padding0, padding1, padding2;
+    uint useHomography;
+    float padding1, padding2;
+    float4 uvH0;
+    float4 uvH1;
+    float4 uvH2;
 };
 
 

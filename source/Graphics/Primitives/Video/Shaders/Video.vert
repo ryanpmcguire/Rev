@@ -13,7 +13,11 @@ layout(std140, binding = 1) uniform Data {
     vec4 outputBlack;
     vec4 outputWhite;
     uint pixelFormat;
-    float padding0, padding1, padding2;
+    uint useHomography;
+    float padding1, padding2;
+    vec4 uvH0;
+    vec4 uvH1;
+    vec4 uvH2;
 };
 
 // The group transform (see Group.ixx). Identity outside any group.

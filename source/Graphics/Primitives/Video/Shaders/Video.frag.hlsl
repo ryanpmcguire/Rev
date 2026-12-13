@@ -24,12 +24,31 @@ cbuffer Data : register(b1) {
     float4 outputBlack;
     float4 outputWhite;
     uint pixelFormat;
-    float padding0, padding1, padding2;
+    uint useHomography;
+    float padding1, padding2;
+    float4 uvH0;
+    float4 uvH1;
+    float4 uvH2;
 };
 
 RevFragment main(RevVaryings input) {
     RevFragment result = (RevFragment)0;
-    result.color = videoTexture.Sample(videoTextureSampler, input.fragUV);
+    float2 sampleUV = input.fragUV;
+    if (useHomography != 0u) {
+        float3 q = float3(input.fragUV, 1.0);
+        float pw = dot(uvH2.xyz, q);
+        if (abs(pw) <= 1e-6) {
+            result.color = float4(0.0, 0.0, 0.0, opacity);
+            return result;
+        }
+        sampleUV = float2(dot(uvH0.xyz, q), dot(uvH1.xyz, q)) / pw;
+        if (sampleUV.x < 0.0 || sampleUV.x > 1.0 || sampleUV.y < 0.0 || sampleUV.y > 1.0) {
+            result.color = float4(0.0, 0.0, 0.0, opacity);
+            return result;
+        }
+    }
+
+    result.color = videoTexture.Sample(videoTextureSampler, sampleUV);
     if (pixelFormat == 1u) {
         result.color = float4(result.color.rrr, 1.0);
     }

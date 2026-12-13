@@ -41,12 +41,23 @@ export namespace Rev::Primitives {
             Channels outputWhite;
         };
 
+        struct Homography {
+            bool enabled = false;
+            float aspectRatio = 0.0f;
+            float m[9] = {
+                1.0f, 0.0f, 0.0f,
+                0.0f, 1.0f, 0.0f,
+                0.0f, 0.0f, 1.0f
+            };
+        };
+
         struct Settings {
             float exposure = 0.0f;
             float contrast = 1.0f;
             float saturation = 1.0f;
             Channels gamma;
             Levels levels;
+            Homography homography;
         };
 
         struct Data {
@@ -62,9 +73,12 @@ export namespace Rev::Primitives {
             Channels outputBlack = { 0.0f, 0.0f, 0.0f, 0.0f };
             Channels outputWhite;
             uint32_t pixelFormat = static_cast<uint32_t>(Core::PixelFormat::RGBA8);
-            float padding0 = 0.0f;
+            uint32_t useHomography = 0u;
             float padding1 = 0.0f;
             float padding2 = 0.0f;
+            float uvH0[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
+            float uvH1[4] = { 0.0f, 1.0f, 0.0f, 0.0f };
+            float uvH2[4] = { 0.0f, 0.0f, 1.0f, 0.0f };
         };
 
         UniformBuffer* databuff = nullptr;
@@ -160,6 +174,19 @@ export namespace Rev::Primitives {
             data->inputWhite = settings.levels.inputWhite;
             data->outputBlack = settings.levels.outputBlack;
             data->outputWhite = settings.levels.outputWhite;
+            data->useHomography = settings.homography.enabled ? 1u : 0u;
+            data->uvH0[0] = settings.homography.m[0];
+            data->uvH0[1] = settings.homography.m[1];
+            data->uvH0[2] = settings.homography.m[2];
+            data->uvH0[3] = 0.0f;
+            data->uvH1[0] = settings.homography.m[3];
+            data->uvH1[1] = settings.homography.m[4];
+            data->uvH1[2] = settings.homography.m[5];
+            data->uvH1[3] = 0.0f;
+            data->uvH2[0] = settings.homography.m[6];
+            data->uvH2[1] = settings.homography.m[7];
+            data->uvH2[2] = settings.homography.m[8];
+            data->uvH2[3] = 0.0f;
             pipeline->bind();
             vertices->bind();
             databuff->bind(1);

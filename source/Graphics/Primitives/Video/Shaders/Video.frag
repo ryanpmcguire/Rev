@@ -14,11 +14,30 @@ layout(std140, binding = 1) uniform Data {
     vec4 outputBlack;
     vec4 outputWhite;
     uint pixelFormat;
-    float padding0, padding1, padding2;
+    uint useHomography;
+    float padding1, padding2;
+    vec4 uvH0;
+    vec4 uvH1;
+    vec4 uvH2;
 };
 
 void main() {
-    outColor = texture(videoTexture, fragUV);
+    vec2 sampleUV = fragUV;
+    if (useHomography != 0u) {
+        vec3 q = vec3(fragUV, 1.0);
+        float pw = dot(uvH2.xyz, q);
+        if (abs(pw) <= 1e-6) {
+            outColor = vec4(0.0, 0.0, 0.0, opacity);
+            return;
+        }
+        sampleUV = vec2(dot(uvH0.xyz, q), dot(uvH1.xyz, q)) / pw;
+        if (sampleUV.x < 0.0 || sampleUV.x > 1.0 || sampleUV.y < 0.0 || sampleUV.y > 1.0) {
+            outColor = vec4(0.0, 0.0, 0.0, opacity);
+            return;
+        }
+    }
+
+    outColor = texture(videoTexture, sampleUV);
     if (pixelFormat == 1u) {
         outColor = vec4(outColor.rrr, 1.0);
     }
