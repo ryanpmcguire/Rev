@@ -401,9 +401,13 @@ export namespace Rev::Media {
             }
 
             std::shared_ptr<Video::Frame> pooled = into->acquire();
-            const size_t row = std::min(description.pitch, source.pitch);
-            for (size_t y = 0; y < description.height; ++y) {
-                std::memcpy(pooled->pixels + y * description.pitch, source.pixels + y * source.pitch, row);
+            if (source.pitch == description.pitch) {
+                std::memcpy(pooled->pixels, source.pixels, description.pitch * description.height);
+            } else {
+                const size_t row = std::min(description.pitch, source.pitch);
+                for (size_t y = 0; y < description.height; ++y) {
+                    std::memcpy(pooled->pixels + y * description.pitch, source.pixels + y * source.pitch, row);
+                }
             }
             pooled->stamps.capturedAtMs = source.timestamp.capturedAtMs;
             pooled->stamps.receivedAtMs = source.timestamp.receivedAtMs;

@@ -55,7 +55,7 @@ export namespace Rev::Video {
                     .width = frame.description.width,
                     .height = frame.description.height,
                     .channels = frame.description.channels(),
-                    .filter = Graphics::Texture::Filter::Trilinear
+                    .filter = Graphics::Texture::Filter::Bilinear
                 });
             }
             else {
