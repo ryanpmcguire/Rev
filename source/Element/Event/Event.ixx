@@ -3,6 +3,7 @@ module;
 
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <ctime>
 #include <chrono>
@@ -13,6 +14,7 @@ import Rev.Graphics.Canvas;
 import Rev.GlobalTime;
 import Rev.Core.Pos;
 import Rev.Appearance;
+import Rev.InputHistory;
 
 export namespace Rev::Element {
 
@@ -103,6 +105,9 @@ export namespace Rev::Element {
 
             Button enter;
             Button space;
+            Button num0, num1, num2, num3, num4;
+            Button num5, num6, num7, num8, num9;
+            Button a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t, u, v, w, x, y, z;
 
             Arrows arrows;
 
@@ -132,18 +137,97 @@ export namespace Rev::Element {
                 if (shift) { add("shift"); }
                 if (alt)   { add("alt"); }
 
-                if (!key.empty() && key != "ctrl" && key != "shift" && key != "alt") {
+                auto addCharacter = [&add](Button& button, char character) {
+                    if (button) { add(std::string(1, character)); }
+                };
+
+                addCharacter(a, 'a'); addCharacter(b, 'b'); addCharacter(c, 'c');
+                addCharacter(d, 'd'); addCharacter(e, 'e'); addCharacter(f, 'f');
+                addCharacter(g, 'g'); addCharacter(h, 'h'); addCharacter(i, 'i');
+                addCharacter(j, 'j'); addCharacter(k, 'k'); addCharacter(l, 'l');
+                addCharacter(m, 'm'); addCharacter(n, 'n'); addCharacter(o, 'o');
+                addCharacter(p, 'p'); addCharacter(q, 'q'); addCharacter(r, 'r');
+                addCharacter(s, 's'); addCharacter(t, 't'); addCharacter(u, 'u');
+                addCharacter(v, 'v'); addCharacter(w, 'w'); addCharacter(x, 'x');
+                addCharacter(y, 'y'); addCharacter(z, 'z');
+                addCharacter(num0, '0'); addCharacter(num1, '1');
+                addCharacter(num2, '2'); addCharacter(num3, '3');
+                addCharacter(num4, '4'); addCharacter(num5, '5');
+                addCharacter(num6, '6'); addCharacter(num7, '7');
+                addCharacter(num8, '8'); addCharacter(num9, '9');
+
+                const bool keyIsCharacter =
+                    key.size() == 1 && (
+                        (key.front() >= 'a' && key.front() <= 'z') ||
+                        (key.front() >= '0' && key.front() <= '9')
+                    );
+                if (
+                    !keyIsCharacter && !key.empty() &&
+                    key != "ctrl" && key != "shift" && key != "alt"
+                ) {
                     add(key);
                 }
+            }
+
+            // Release every held button (press history is kept), then rebuild
+            // the combo. The window calls this when it loses focus, since the
+            // pending key releases then go to another window.
+            void releaseAll() {
+
+                for (Button* button : {
+                    &ctrl, &alt, &shift, &escape, &tab, &del, &backspace, &enter, &space,
+                    &num0, &num1, &num2, &num3, &num4, &num5, &num6, &num7, &num8, &num9,
+                    &a, &b, &c, &d, &e, &f, &g, &h, &i, &j, &k, &l, &m,
+                    &n, &o, &p, &q, &r, &s, &t, &u, &v, &w, &x, &y, &z,
+                    &arrows.left, &arrows.right, &arrows.up, &arrows.down
+                }) { button->release(); }
+
+                buildCombo();
             }
         };
 
         Mouse mouse;
         Keyboard keyboard;
 
+        // Files dropped onto the window (read only in fileDrop).
+        // (Not named File: Clever treats File("...") as its resource marker.)
+        struct DroppedFiles {
+            std::vector<std::wstring> paths;
+            Pos pos;
+        };
+
+        DroppedFiles file;
+
+        // A context menu request (read only in contextMenuRequested). pos is window-local
+        // logical, screenPos physical px. keyboard: Shift+F10 / Menu key, where
+        // pos is the cursor if inside the window, else the window's origin.
+        struct ContextMenuRequest {
+            Pos pos;
+            Pos screenPos;
+            bool keyboard = false;
+        };
+
+        ContextMenuRequest menu;
+
         bool propagate = true;
         bool causedRefresh = false;
+
+        // True only on the mouseUp the window synthesises when it loses mouse
+        // capture mid-drag (Window::onCaptureLost): the user did not release.
+        // A gesture that must not commit on capture loss checks it and rolls back.
+        bool cancelled = false;
         uint64_t firstTime = 0; uint64_t time = 0;
+
+        // When the OS generated the current input (mouse move/button/wheel, key),
+        // in microseconds on a monotonic clock; non-decreasing across inputs.
+        // `time` above is the dispatch time in ms. Use inputUs for speed (delta
+        // position over delta inputUs). 0 = the platform does not stamp it yet.
+        uint64_t inputUs = 0;
+
+        // The dispatching window's rolling input history (~1 s), including the
+        // current input as its newest record. Read it with a cursor you keep
+        // (InputHistory::since). Null when no window dispatched this event.
+        const Rev::InputHistory* inputHistory = nullptr;
         int id = 0;
 
         Graphics::Canvas* canvas;
@@ -156,6 +240,7 @@ export namespace Rev::Element {
             time = GlobalTime::CurrentMs();
             propagate = true;
             causedRefresh = false;
+            cancelled = false;
 
             mouse.cursor = Appearance::Cursor::Unset;
         }

@@ -235,8 +235,18 @@ uses exactly this (`Text.ixx`).
 One platform wrinkle, handled for you: if the OS yanks mouse capture mid-drag (alt-tab, a
 system dialog steals focus), the gesture would otherwise leave `press`/`drag` stuck on.
 The window catches `WM_CAPTURECHANGED` and **synthesizes a release** (`onCaptureLost`) so
-the flags unwind cleanly. You never see it; it just means your drag state can't get
-wedged.
+the flags unwind cleanly. Your `onMouseUp` runs as usual, so a drag ends and, by default,
+commits.
+
+That synthesised release carries **`e.cancelled == true`** (`Event.ixx`; false on every
+other event, reset by `resetBeforeDispatch`). The user did not let go, so a gesture whose
+commit would be wrong (a retime, a reorder) checks it and rolls back:
+
+```cpp
+onMouseUp([this](Event& e) { if (e.cancelled) { cancel(); } else { commit(); } });
+```
+
+Gestures where keeping the dragged result is fine (a slider, a paint stroke) ignore it.
 
 ---
 
@@ -270,6 +280,17 @@ sets its own `focus = false` **before** calling your listener — so an `onLoseF
 reads itself as already unfocused. (Again handy: the jog pad's `onLoseFocus` recomputes its
 intent, and because `focus` is already false, the keyboard contribution correctly drops to
 zero.)
+
+> **Focused text is window-local and released by any outside press.** Each window owns its
+> `Shared`, so `shared->focusedText` (set by an editable `Text` in `gainFocus`) names the
+> field focused *in that window*. Before a press is dispatched, the window calls that field's
+> `loseFocus` if the press is outside it (`OS/Window/Window.ixx`, `onMouseButton`), so
+> clicking a canvas or a button that stops propagation still commits and defocuses the field.
+> Deactivating the window unwinds its whole focus chain, deepest first, in the existing
+> `WinEvent::Defocus` path (so fields commit through `onLoseFocus`). A window that wants
+> focus kept across window switches sets `Window::Details::releaseFocusOnDefocus = false`.
+> A no-activate popup never deactivates its owner, so it leaves the owner's focus alone. Key handlers asking "is a field focused?" ask their own
+> element's `shared`, never another window's.
 
 > **`tabStop`** marks an element as *intended* to be reachable by keyboard focus. It's the
 > opt-in flag for tab traversal; today focus is driven primarily by pointer presses as

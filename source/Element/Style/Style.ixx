@@ -121,7 +121,7 @@ export namespace Rev::Appearance {
             return type != Unset;
         }
 
-        bool operator==(const Dist& other) const {
+        bool operator==(const Dist& other) {
             return (
                 type == other.type &&
                 val == other.val
@@ -849,6 +849,8 @@ export namespace Rev::Appearance {
         Caret,
         Crosshair,
         Hand,
+        Grab,
+        Grabbing,
         NotAllowed,
         ArrowsHorizontal,
         ArrowsVertical,
@@ -886,7 +888,7 @@ export namespace Rev::Appearance {
             if (mode == newMode) { return *this; }
 
             mode = newMode;
-            if (dirty) { *dirty = true; }
+            if (dirty) { *dirty = true; }   // a per-element override's dirty may be null
 
             return *this;
         }

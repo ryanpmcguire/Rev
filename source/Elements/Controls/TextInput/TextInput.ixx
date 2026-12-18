@@ -69,6 +69,9 @@ export namespace Rev::Element {
             this->params = p;
 
             label = new Text(this, params.label, { &Label });
+            if (params.label.empty()) {
+                label->style->visibility = Visibility::Hidden;
+            }
             container = new Box(this, { &Field, &FieldFocus, &FieldDisabled });
             field = new Box(container, { &FieldInner });
             placeholderText = new PlaceholderText(field, params.placeholder, { &Placeholder });
@@ -162,6 +165,13 @@ export namespace Rev::Element {
             if (container->targetFlags.focus != showFieldFocus) {
                 container->targetFlags.focus = showFieldFocus;
                 container->dirty.style = true;
+            }
+
+            Visibility labelVisibility = label->content.get().empty() ? Visibility::Hidden : Visibility::Visible;
+
+            if (label->style->visibility != labelVisibility) {
+                label->style->visibility = labelVisibility;
+                label->dirty.style = true;
             }
 
             Visibility visibility = text->content.get().empty() ? Visibility::Visible : Visibility::Hidden;

@@ -20,6 +20,7 @@ import Rev.Graphics.UniformBuffer;
 import Rev.Graphics.VertexBuffer;
 import Rev.Graphics.Pipeline;
 import Rev.Graphics.Shader;
+import Rev.Graphics.Texture;
 
 export namespace Rev::Primitives {
 
@@ -41,7 +42,9 @@ export namespace Rev::Primitives {
 
                 .openGlVert = File("./Shaders/Svg.vert"),
                 .openGlFrag = File("./Shaders/Svg.frag"),
-                .metalUniversal = File("./Shaders/Svg.metal")
+                .metalUniversal = File("./Shaders/Svg.metal"),
+                .directXVert = File("./Shaders/Svg.vert.hlsl"),
+                .directXFrag = File("./Shaders/Svg.frag.hlsl")
             });
 
             vertices = new VertexBuffer(canvas->context, { .num = 6, .divisor = 1, .attribs = Vertex::attribs });
@@ -102,21 +105,17 @@ export namespace Rev::Primitives {
 
         void compute() override {
 
-            // Skip baking when the element has no layout size yet (e.g. inside a
-            // hidden container whose children haven't been laid out).
-            if (data->rect.w <= 0 || data->rect.h <= 0) { return; }
-
             // If no change, do nothing
             if ((svg->resource == resource) &&
                 (svg->width == data->rect.w) &&
                 (svg->height == data->rect.h)) {
                 return;
             }
-
+            
             svg->resource = resource;
             svg->width = data->rect.w;
             svg->height = data->rect.h;
-
+            
             svg->bake();
         }
 

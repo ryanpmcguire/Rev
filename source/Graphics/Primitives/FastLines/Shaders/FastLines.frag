@@ -7,14 +7,7 @@
 //                    coverage, so the corner rounds (around the shared point p0)
 //                    and antialiases smoothly instead of filling a crunchy bevel.
 
-layout(std140, binding = 1) uniform Data {
-    vec4  uColor;
-    float uStrokeWidth;
-    float uSmoothing;
-    float uPointCount;
-    float uOpacity;
-};
-
+// Per-line style arrives from the vertex shader (fetched from the lines TBO).
 in vec2 v_pos;
 flat in vec2 v_p0;
 flat in vec2 v_p1;
@@ -22,6 +15,9 @@ flat in vec2 v_prev;
 flat in float v_half;
 flat in float v_aa;
 flat in float v_round;
+flat in float v_start;
+flat in vec4 v_color;
+flat in vec3 v_dash;    // dash, gap, opacity
 
 out vec4 FragColor;
 
@@ -34,6 +30,11 @@ float sdSegment(vec2 p, vec2 a, vec2 b) {
 
 void main() {
 
+    float uDash = v_dash.x;
+    float uGap = v_dash.y;
+    float uOpacity = v_dash.z;
+    vec4 uColor = v_color;
+
     float dist = (v_round > 0.5)
         ? min(sdSegment(v_pos, v_p0, v_p1), sdSegment(v_pos, v_prev, v_p0))
         : sdSegment(v_pos, v_p0, v_p1);
@@ -43,6 +44,19 @@ void main() {
     // on each side and a 1px line reads as 2-3px. Now strokeWidth is the real width.
     float d = dist - v_half;
     float alpha = 1.0 - smoothstep(-0.5 * v_aa, 0.5 * v_aa, d);
+
+    // Dashing (uniform branch; solid lines skip it). Position along the line is
+    // v_start plus the projection onto this segment; fans hold the state at p0.
+    // Coverage is the nearer of this dash and the next, antialiased at its ends.
+    if (uDash > 0.0) {
+        vec2 seg = v_p1 - v_p0;
+        float along = (v_round > 0.5) ? 0.0 : dot(v_pos - v_p0, seg) / max(length(seg), 1e-6);
+        float period = uDash + max(uGap, 0.0);
+        float s = mod(v_start + along, period);
+        float out0 = max(-s, s - uDash);
+        float out1 = max(-(s - period), (s - period) - uDash);
+        alpha *= 1.0 - smoothstep(-0.5 * v_aa, 0.5 * v_aa, min(out0, out1));
+    }
 
     if (alpha <= 0.0) { discard; }
 

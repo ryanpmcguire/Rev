@@ -127,3 +127,20 @@ it.
   the flag — pass `this` and `unsubscribe(this)` in your destructor.
 - **Don't rely on per-source accumulation.** A flag fed by multiple sources signals
   "something advanced," not how many times or by whom.
+
+## Thread safety
+
+- **The count is atomic** (`std::atomic<uint64_t>`, `alignas(64)` on its own cache line).
+  `inc()`, `+=`, `set`/`setCount` are safe from any thread; `inc`/`+=` are one atomic add
+  (never lose increments), `set` is a CAS loop that keeps the monotonic guard. Propagation
+  to `targets` uses the same guard.
+- **Everything else is main-thread only:** `onUpdate`/`onUpdateMain` registration,
+  `subscribe`/`sendsTo`/`disconnect`, `unsubscribe`, `check(token)` cursors and
+  `RevisionObserver`. Connect targets before a worker starts advancing the source.
+- **`onUpdate`** runs synchronously on the thread that advanced the count (unchanged).
+- **`onUpdateMain`** always runs on the main thread. An advance off the main thread posts
+  through `MainDispatch`, coalesced to at most one pending post per flag; one delivery
+  covers every advance since the last. The post holds a shared lifetime token (as
+  Dispatcher's `active`), cleared by the flag's destructor, so it never fires into a dead
+  flag; callbacks are looked up at delivery time, so an owner that `unsubscribe`d first
+  is not called.

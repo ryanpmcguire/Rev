@@ -1,5 +1,6 @@
 module;
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 #include <string>
@@ -21,6 +22,7 @@ import Rev.Graphics.UniformBuffer;
 import Rev.Graphics.VertexBuffer;
 import Rev.Graphics.Pipeline;
 import Rev.Graphics.Shader;
+import Rev.Graphics.Texture;
 
 export namespace Rev::Primitives {
 
@@ -46,7 +48,9 @@ export namespace Rev::Primitives {
                 .openGlVert = File("./Shaders/Text.vert"),
                 .openGlFrag = File("./Shaders/Text.frag"),
 
-                .metalUniversal = File("./Shaders/Text.metal")
+                .metalUniversal = File("./Shaders/Text.metal"),
+                .directXVert = File("./Shaders/Text.vert.hlsl"),
+                .directXFrag = File("./Shaders/Text.frag.hlsl")
             });
         }
 
@@ -140,7 +144,15 @@ export namespace Rev::Primitives {
             // Prepare vertices
             //--------------------------------------------------
 
-            vertices->resize(content.size());
+            // Sized by what is drawn (the lines), not only the content: an element may
+            // hand this primitive lines that are not a slice of its content (styled runs).
+            size_t drawn = content.size();
+            size_t inLines = 0;
+            for (const Line& line : lines) {
+                inLines += line.content.size();
+            }
+            drawn = std::max(drawn, inLines);
+            vertices->resize(drawn);
             CharVertex* verts = (CharVertex*)vertices->data;
 
             data->pos = { std::round(xPos), std::round(yPos) };
@@ -157,13 +169,13 @@ export namespace Rev::Primitives {
                 for (unsigned char c : line.content) {
 
                     // Continue / break conditions
-                    if (c < 32 || c >= 128) { continue; }
+                    if (c < 32 || c == 127 || c >= Font::Slots) { continue; }
 
                     Font::Glyph& glyph = font->glyphs[c];
                     Font::Glyph& prevGlyph = font->glyphs[prev];
 
                     float index = float(c);
-                    x += prevGlyph.advance + glyph.kerning[prevGlyph.index];
+                    x += prevGlyph.advance + glyph.kerning[prev];
                     verts[count] = { x, y, index, index };
 
                     count += 1;

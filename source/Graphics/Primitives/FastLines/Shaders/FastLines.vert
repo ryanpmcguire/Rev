@@ -18,21 +18,28 @@ layout(std140, binding = 0) uniform Transform {
     mat4 uProjection;
 };
 
+// All lines packed into one buffer (see FastLines.ixx for the layout):
+//   uPoints texel k     : point k (xy)
+//   uPoints texel N + k : (distance along its line, line index)
+//   uLines  texel j*5+0..4 : color.rg, color.ba, (width, smoothing), (dash, gap), (phase, opacity)
+// One instance per packed segment; a segment whose ends lie on different lines
+// collapses, so lines never join.
 layout(std140, binding = 1) uniform Data {
-    vec4  uColor;
-    float uStrokeWidth;
-    float uSmoothing;
-    float uPointCount;
-    float uOpacity;
+    float uPointCount;   // N, packed points over all lines
+    float uPad0;
+    float uPad1;
+    float uPad2;
 };
 
 layout(binding = 0) uniform samplerBuffer uPoints;
+layout(binding = 1) uniform samplerBuffer uLines;
 
-// World -> pixel transform, applied to the points before geometry generation.
-//   pixel = world * uXform.xy + uXform.zw
-layout(std140, binding = 2) uniform Xform {
-    vec4 uXform;
-};
+// The group transform (see Group.ixx), applied to the points before geometry
+// generation. Identity outside any group.
+layout(std140, binding = 4) uniform Group { vec4 r0; vec4 r1; };
+vec2 place(vec2 p) {
+    return vec2(dot(r0.xy, p) + r0.w, dot(r1.xy, p) + r1.w);
+}
 
 out vec2 v_pos;
 flat out vec2 v_p0;
@@ -41,6 +48,9 @@ flat out vec2 v_prev;    // previous point (for the corner-aware fan SDF)
 flat out float v_half;
 flat out float v_aa;
 flat out float v_round;  // 1 => corner fan, 0 => segment body
+flat out float v_start;  // pattern distance at p0, px (texel N + i0 holds it in source units)
+flat out vec4 v_color;
+flat out vec3 v_dash;    // dash, gap, opacity
 
 const float PI = 3.14159265358979;
 
@@ -48,8 +58,7 @@ const float PI = 3.14159265358979;
 // miters, fan) is therefore built in pixel space, so the stroke stays a constant
 // pixel width no matter the zoom.
 vec2 fetch(int i) {
-    vec2 w = texelFetch(uPoints, i).xy;
-    return w * uXform.xy + uXform.zw;
+    return place(texelFetch(uPoints, i).xy);
 }
 
 // Bisector miter offset, scaled so the offset edge sits `ext` from the
@@ -80,11 +89,29 @@ void main() {
     int i0 = seg;
     int i1 = seg + 1;
 
+    // Line membership: a segment bridging two lines draws nothing.
+    float line0 = texelFetch(uPoints, N + i0).y;
+    float line1 = texelFetch(uPoints, N + i1).y;
+    if (line0 != line1) {
+        gl_Position = vec4(0.0, 0.0, 0.0, 1.0);   // degenerate, rasterises nothing
+        return;
+    }
+
+    int L = int(line0 + 0.5) * 5;
+    vec4 color     = vec4(texelFetch(uLines, L + 0).xy, texelFetch(uLines, L + 1).xy);
+    vec2 widthSm   = texelFetch(uLines, L + 2).xy;
+    vec2 dashGap   = texelFetch(uLines, L + 3).xy;
+    vec2 phaseOp   = texelFetch(uLines, L + 4).xy;
+    float uStrokeWidth = widthSm.x;
+    float uSmoothing   = widthSm.y;
+    float uDash        = dashGap.x;
+    float uPhase       = phaseOp.x;
+
     vec2 p0 = fetch(i0);
     vec2 p1 = fetch(i1);
 
-    bool hasPrev = i0 > 0;
-    bool hasNext = i1 < (N - 1);
+    bool hasPrev = i0 > 0 && texelFetch(uPoints, N + i0 - 1).y == line0;
+    bool hasNext = i1 + 1 < N && texelFetch(uPoints, N + i1 + 1).y == line0;
 
     vec2 prev = hasPrev ? fetch(i0 - 1) : p0;
     vec2 next = hasNext ? fetch(i1 + 1) : p1;
@@ -186,6 +213,11 @@ void main() {
     v_half  = hw;
     v_aa    = aa;
     v_round = round;
+    v_start = (uDash > 0.0)
+        ? texelFetch(uPoints, N + i0).x * sqrt(abs(r0.x * r1.y - r0.y * r1.x)) + uPhase
+        : 0.0;
+    v_color = color;
+    v_dash  = vec3(dashGap, phaseOp.y);
 
     gl_Position = uProjection * vec4(pos, 0.0, 1.0);
 }

@@ -18,6 +18,7 @@ import Rev.Element.Event;
 
 import Rev.Primitive.Mesh3d;
 import Rev.Primitive.FastLines3d;
+import Rev.Primitive.Texture3d;
 import Rev.Graphics.Canvas;
 
 export namespace Rev::Element::View3d {
@@ -67,6 +68,8 @@ export namespace Rev::Element::View3d {
 
         Primitives::Mesh3d* mesh = nullptr;
         Primitives::FastLines3d* lines = nullptr;
+        Primitives::Texture3d* texture3d = nullptr;
+        bool ownsTexture3d = false;
 
         // Drawing and picking are intentionally separate.
         //
@@ -513,6 +516,11 @@ export namespace Rev::Element::View3d {
             if (mesh) {
                 mesh->setTransforms(worldTransform, modelTransform);
                 mesh->draw();
+            }
+
+            if (texture3d) {
+                texture3d->setTransforms(worldTransform, modelTransform);
+                texture3d->draw();
             }
 
             if (lines) {

@@ -1,5 +1,7 @@
 module;
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <vector>
 
@@ -26,13 +28,16 @@ export namespace Rev::Primitives {
     using namespace sentinel;
     using namespace Rev::Core;
 
-    // A drop-in-API replacement for Lines that triangulates the polyline on the
-    // GPU. Points live in a TBO (one vec2 per point); each segment is one
-    // instance of a 15-vertex template (a body trapezoid + a 3-triangle corner
-    // fan) and the vertex shader builds the quad + miter joins. Upload happens in
-    // compute(); draw() only binds and issues the instanced draw. The CPU-side
-    // triangulator in Lines goes away once this matures (packed single-draw,
-    // per-vertex colour).
+    // Polylines triangulated on the GPU, all lines in one draw.
+    //
+    // Every line's points are packed end to end into ONE points TBO, and every
+    // line's style into ONE lines TBO indexed by line. Each segment between
+    // consecutive packed points is one instance of a 15-vertex template (a body
+    // trapezoid + a 3-triangle corner fan); the vertex shader builds the quad and
+    // joins. A segment whose two ends belong to different lines collapses to
+    // nothing, so lines never join. Upload happens in compute(); draw() binds
+    // and issues one instanced draw. (The old one-buffer-per-line version is kept
+    // for reference as FastLines.old.wip.ixx.)
     struct FastLines : public Primitive {
 
         // Shared
@@ -48,7 +53,9 @@ export namespace Rev::Primitives {
                 .attribs = {},
                 .openGlVert = File("./Shaders/FastLines.vert"),
                 .openGlFrag = File("./Shaders/FastLines.frag"),
-                .metalUniversal = File("./Shaders/FastLines.metal")
+                .metalUniversal = File("./Shaders/FastLines.metal"),
+                .directXVert = File("./Shaders/FastLines.vert.hlsl"),
+                .directXFrag = File("./Shaders/FastLines.frag.hlsl")
             });
 
             dummyVao = new VertexBuffer(canvas->context, { .num = 0, .divisor = 0, .attribs = {} });
@@ -59,23 +66,35 @@ export namespace Rev::Primitives {
             delete dummyVao;
         }
 
-        // Uniform block (std140: 32 bytes)
+        // Uniform block at binding 1 (std140: 16 bytes)
         struct Data {
-            Color color;           // offset 0
-            float strokeWidth;     // 16
-            float smoothing;       // 20
-            float pointCount;      // 24
-            float opacity = 1.0f;  // 28
+            float pointCount = 0.0f;   // packed points across all lines
+            float pad0 = 0.0f;
+            float pad1 = 0.0f;
+            float pad2 = 0.0f;
         };
 
-        // A world -> pixel transform applied to every point *before* the geometry
-        // is generated. The whole polyline can be panned/zoomed by swapping this
-        // one value with no CPU re-computation and no re-upload of points. Because
-        // the quad/fan are built in pixel space after this, the stroke width stays
-        // constant regardless of zoom (transform the segments, not the vertices).
-        //   pixel = world * (sx, sy) + (tx, ty)
-        struct Xform { float sx = 1.0f, sy = 1.0f, tx = 0.0f, ty = 0.0f; };
-        Xform transform;
+        // Buffer layout.
+        //   points TBO (unit 0), N = packed points over all drawn lines:
+        //     texel k       : point k, xy in source units
+        //     texel N + k   : (distance along its own line in source units, line index)
+        //   lines TBO (unit 1), LineTexels texels per line j:
+        //     j*5 + 0 : color r, g
+        //     j*5 + 1 : color b, a
+        //     j*5 + 2 : strokeWidth, smoothing
+        //     j*5 + 3 : dash, gap
+        //     j*5 + 4 : phase, opacity
+        // Lines with fewer than 2 points are not packed (they draw nothing).
+        static constexpr size_t LineTexels = 5;
+
+        // Dashing: distances are in source units and scaled to pixels in the
+        // shader by sqrt(|det|) of the group transform. Exact under similarity;
+        // approximate under anisotropy (accepted, the user 2026-11-08).
+        // Corner fans take the pattern's state at the segment's start point.
+
+        // Placement: the shader maps every point through the group transform at
+        // binding 4 (see Group) before generating geometry, so the stroke stays a
+        // constant pixel width. Outside any group binding 4 is the canvas identity.
 
         // Instance API (mirrors Lines)
         //--------------------------------------------------
@@ -84,6 +103,9 @@ export namespace Rev::Primitives {
         float strokeWidth = 1.0f;
         float smoothing = 1.0f;
         float opacity = 1.0f;
+        float dash = 0.0f;    // px; 0 => solid
+        float gap = 0.0f;     // px
+        float phase = 0.0f;   // px
 
         struct Line {
 
@@ -93,6 +115,9 @@ export namespace Rev::Primitives {
             Color color = { 1, 1, 1, 1 };
             float strokeWidth = -0.0f;
             float smoothing = -0.0f;
+            float dash = -0.0f;
+            float gap = -0.0f;
+            float phase = -0.0f;
 
             std::vector<Vertex>& getPoints() {
                 if (pPoints) { return *pPoints; }
@@ -101,18 +126,14 @@ export namespace Rev::Primitives {
         };
 
         std::vector<Line> lines;
+        // Only the populated prefix is uploaded and drawn.
+        size_t activeLineCount = static_cast<size_t>(-1);
 
-        // Per-line GPU resources, pooled and reused across frames. Each line owns
-        // its own points TBO and uniform block so draw() can bind stable buffers
-        // (no cross-draw mutation, no per-draw upload).
-        std::vector<TextureBuffer*> pointBuffers;
-        std::vector<UniformBuffer*> dataBuffers;
-        std::vector<size_t> instanceCounts;   // segments per line (= points - 1)
-
-        // The world->pixel transform, bound once per draw (binding 2).
-        UniformBuffer* transformBuffer = nullptr;
-
-        std::vector<float> scratch;           // xy packing scratch
+        // GPU resources: one of each, grown on demand and never shrunk.
+        TextureBuffer* pointBuffer = nullptr;
+        TextureBuffer* lineBuffer = nullptr;
+        UniformBuffer* dataBuffer = nullptr;
+        size_t segmentCount = 0;   // instances = packed points - 1
 
         // Create
         FastLines(Canvas* canvas, std::vector<std::vector<Vertex>*> pLines = {}) : Primitive(canvas) {
@@ -123,88 +144,104 @@ export namespace Rev::Primitives {
 
             shared.create([this]() { this->createShared(); });
 
-            transformBuffer = new UniformBuffer(canvas->context, sizeof(Xform));
+            pointBuffer = new TextureBuffer(canvas->context);
+            lineBuffer = new TextureBuffer(canvas->context);
+            dataBuffer = new UniformBuffer(canvas->context, sizeof(Data));
         }
 
         // Destroy
         ~FastLines() {
 
-            for (TextureBuffer* buffer : pointBuffers) { delete buffer; }
-            for (UniformBuffer* buffer : dataBuffers) { delete buffer; }
-
-            delete transformBuffer;
+            delete pointBuffer;
+            delete lineBuffer;
+            delete dataBuffer;
 
             shared.destroy([this]() { this->destroyShared(); });
         }
 
-        // Grow the resource pool to cover at least `n` lines (never shrinks).
-        void reservePool(size_t n) {
-
-            while (pointBuffers.size() < n) {
-                pointBuffers.push_back(new TextureBuffer(canvas->context));
-            }
-
-            while (dataBuffers.size() < n) {
-                dataBuffers.push_back(new UniformBuffer(canvas->context, sizeof(Data)));
-            }
-        }
-
-        // Upload: pack each line's points into its TBO and uniform block.
+        // Upload: pack every line's points and style into the shared buffers.
         void compute() override {
 
-            reservePool(lines.size());
-            instanceCounts.assign(lines.size(), 0);
+            const size_t count = std::min(lines.size(), activeLineCount);
 
-            for (size_t i = 0; i < lines.size(); i++) {
+            // Size the packing.
+            size_t pointTotal = 0;
+            size_t lineTotal = 0;
+            for (size_t i = 0; i < count; i++) {
+                size_t n = lines[i].getPoints().size();
+                if (n < 2) { continue; }
+                pointTotal += n;
+                lineTotal += 1;
+            }
 
-                std::vector<Vertex>& pts = lines[i].getPoints();
+            segmentCount = 0;
+            if (pointTotal < 2) { return; }
 
-                if (pts.size() < 2) { instanceCounts[i] = 0; continue; }
+            // Grow (never shrink) and write through the persistent mapping.
+            if (pointBuffer->count < pointTotal * 2) { pointBuffer->resize(pointTotal * 2); }
+            if (lineBuffer->count < lineTotal * LineTexels) { lineBuffer->resize(lineTotal * LineTexels); }
 
-                scratch.resize(pts.size() * 2);
-                for (size_t k = 0; k < pts.size(); k++) {
-                    scratch[k * 2 + 0] = pts[k].x;
-                    scratch[k * 2 + 1] = pts[k].y;
+            float* pts = pointBuffer->floats();
+            float* sty = lineBuffer->floats();
+            if (!pts || !sty) { return; }
+
+            size_t k = 0;   // packed point index
+            size_t j = 0;   // packed line index
+            for (size_t i = 0; i < count; i++) {
+
+                std::vector<Vertex>& points = lines[i].getPoints();
+                if (points.size() < 2) { continue; }
+
+                float along = 0.0f;
+                for (size_t p = 0; p < points.size(); p++) {
+                    if (p > 0) {
+                        along += std::hypot(points[p].x - points[p - 1].x, points[p].y - points[p - 1].y);
+                    }
+                    pts[k * 2 + 0] = points[p].x;
+                    pts[k * 2 + 1] = points[p].y;
+                    pts[(pointTotal + k) * 2 + 0] = along;
+                    pts[(pointTotal + k) * 2 + 1] = static_cast<float>(j);
+                    k++;
                 }
 
-                pointBuffers[i]->set(scratch.data(), pts.size());
-
-                Data block;
-                block.color = color ? color : lines[i].color;
-                block.strokeWidth = set(lines[i].strokeWidth) ? lines[i].strokeWidth : strokeWidth;
-                block.smoothing = set(lines[i].smoothing) ? lines[i].smoothing : smoothing;
-                block.pointCount = static_cast<float>(pts.size());
-                block.opacity = opacity;
-
-                dataBuffers[i]->set(&block);
-
-                instanceCounts[i] = pts.size() - 1;
+                Line& line = lines[i];
+                Color c = color ? color : line.color;
+                float* s = sty + j * LineTexels * 2;
+                s[0] = c.r;
+                s[1] = c.g;
+                s[2] = c.b;
+                s[3] = c.a;
+                s[4] = set(line.strokeWidth) ? line.strokeWidth : strokeWidth;
+                s[5] = set(line.smoothing) ? line.smoothing : smoothing;
+                s[6] = set(line.dash) ? line.dash : dash;
+                s[7] = set(line.gap) ? line.gap : gap;
+                s[8] = set(line.phase) ? line.phase : phase;
+                s[9] = opacity;
+                j++;
             }
+
+            Data block;
+            block.pointCount = static_cast<float>(pointTotal);
+            dataBuffer->set(&block);
+
+            segmentCount = pointTotal - 1;
         }
 
-        // Draw: bind each line's prepared buffers and issue one instanced draw.
+        // Draw: one instanced draw for every segment of every line.
         void draw() override {
 
-            if (instanceCounts.empty()) { return; }
+            if (segmentCount < 1) { return; }
 
             pipeline->bind();
             dummyVao->bind();
 
-            // The world->pixel transform is the same for every line this draw.
-            transformBuffer->set(&transform);
-            transformBuffer->bind(2);
+            pointBuffer->bind(0);   // samplerBuffer uPoints at unit 0
+            lineBuffer->bind(1);    // samplerBuffer uLines at unit 1
+            dataBuffer->bind(1);    // uniform block at binding 1
 
-            for (size_t i = 0; i < instanceCounts.size(); i++) {
-
-                if (instanceCounts[i] < 1) { continue; }
-
-                pointBuffers[i]->bind(0);   // samplerBuffer at unit 0
-                dataBuffers[i]->bind(1);    // uniform block at binding 1
-
-                canvas->drawArraysInstanced(
-                    Pipeline::Topology::TriangleList, 0, 15, instanceCounts[i]
-                );
-            }
+            canvas->drawArraysInstanced(
+                Pipeline::Topology::TriangleList, 0, 15, segmentCount
+            );
         }
     };
 };

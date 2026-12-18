@@ -9,10 +9,12 @@ module;
 
 #include <sentinel.hpp>
 #include <dbg.hpp>
+#include <typeinfo> // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
 
 export module Rev.Element;
 
 import Rev.Graphics.Canvas;
+import Rev.Core.Probe; // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
 
 import Rev.Core.Pos;
 import Rev.Core.Rect;
@@ -44,6 +46,9 @@ export namespace Rev::Element {
                 std::vector<Element*> refresh;
                 std::vector<Element*> restyle;
                 std::vector<Element*> animate;
+                // Elements whose primitives must be recomputed: everything
+                // refreshed since the last frame, consumed by Window::draw.
+                std::vector<Element*> primitives;
             };
 
             DirtyElements dirty;
@@ -156,6 +161,7 @@ export namespace Rev::Element {
                 removeSelf(shared->dirty.refresh);
                 removeSelf(shared->dirty.restyle);
                 removeSelf(shared->dirty.animate);
+                removeSelf(shared->dirty.primitives);
                 removeSelf(shared->stencilStack);
 
                 // Don't leave a dangling focused-text pointer if a focused input
@@ -204,6 +210,7 @@ export namespace Rev::Element {
             children.push_back(child);
 
             if (shared) { shared->layoutDirty = true; }
+            Probe::layoutDirty(Probe::Site::ChildAdd); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
 
             child->refresh(*shared->event);
         }
@@ -212,6 +219,7 @@ export namespace Rev::Element {
             auto it = std::find(children.begin(), children.end(), child);
             if (it != children.end()) { children.erase(it); }
             if (shared) { shared->layoutDirty = true; }
+            Probe::layoutDirty(Probe::Site::ChildRemove); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
         }
 
         void moveChild(
@@ -260,6 +268,7 @@ export namespace Rev::Element {
             }
 
             if (shared) { shared->layoutDirty = true; }
+            Probe::layoutDirty(Probe::Site::ChildMove); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
 
             if (shared && shared->event) {
                 child->refresh(*shared->event);
@@ -292,7 +301,11 @@ export namespace Rev::Element {
 
             // Accumulate opacity: own opacity scaled by the parent's effective
             // opacity, so it compounds down the tree just like depth.
+            // A cascaded opacity change reaches primitives (Box reads it) without
+            // a refresh of this element, so queue it here.
+            float wasOpacity = resolved.opacity;
             resolved.opacity = parent->resolved.opacity * resolved.style.opacity.val;
+            if (shared && resolved.opacity != wasOpacity) { shared->dirty.primitives.push_back(this); }
 
             if (resolved.hidden) {
                 return;
@@ -416,6 +429,7 @@ export namespace Rev::Element {
             // re-resolves the style but skips the whole flex pass this frame.
             bool layoutChanged = resolved.style.layoutDiffers(old);
             if (shared && layoutChanged) { shared->layoutDirty = true; }
+            if (layoutChanged) { Probe::layoutDirty(Probe::Site::StyleDiff, name, typeid(*this).name()); } // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
 
             // Create transitions if needed
             //--------------------------------------------------
@@ -518,6 +532,22 @@ export namespace Rev::Element {
         };
 
         Layout layout;
+
+        // The engine's unbounded max (as in the Grow fallback of resolveDims)
+        static constexpr float UnboundedWidth = 9999999.0f;
+
+        // The outer width this element can reach in its parent, as promotion carries
+        // it: its fixed min when it does not grow; its carried or intrinsic max when it
+        // grows; unbounded for a relative width, an explicit Grow container, or a
+        // grower that reports no max.
+        float maxOuterWidth() {
+            Dist::Type type = resolved.style.size.width.type;
+            if (type == Dist::Type::Rel) { return UnboundedWidth; }
+            if (!resolved.size.w.growable) { return resolved.min.outerWidth; }
+            if (!children.empty() && type == Dist::Type::Grow) { return UnboundedWidth; }
+            if (!set(layout.size.w.max)) { return UnboundedWidth; }
+            return layout.size.w.max + resolved.min.paddingWidth + resolved.min.marginWidth;
+        }
 
         // Default is to simply reset the layout
         virtual void computeLayout() {
@@ -825,6 +855,11 @@ export namespace Rev::Element {
             bool promoteHorizontal = resolved.style.size.width.type != Dist::Type::Shrink;
             bool promoteVertical = resolved.style.size.height.type != Dist::Type::Shrink;
 
+            // Promotion carries maxima: each member's max outer width accumulates into
+            // layout.size.w.max (sum on the main axis, max on the cross axis); the
+            // parent's dims adopt it at the intrinsic-max step. An unbounded member
+            // carries UnboundedWidth, so the total stays unbounded.
+
             for (Row& row : layout.rows) {
 
                 for (Element* member : row.members) {
@@ -857,13 +892,17 @@ export namespace Rev::Element {
                             row.size.w.growable = true;
                             layout.size.w.growable = true;
                         }
+
+                        layout.size.w.max = std::max(layout.size.w.max, elem.maxOuterWidth());
                     }
 
                     else {
                         if (promoteHorizontal && elem.resolved.canGrow(Axis::Horizontal)) {
                             resolved.size.w.growable = true;
                         }
-    
+
+                        layout.size.w.max += elem.maxOuterWidth();
+
                         if (promoteVertical && elem.resolved.canGrow(Axis::Vertical)) {
                             resolved.size.h.growable = true;
                             row.size.h.growable = true;
@@ -872,6 +911,9 @@ export namespace Rev::Element {
                     }
                 }
             }
+
+            // Not growable (nothing promoted it): no carried max, as before
+            if (!resolved.size.w.growable) { layout.size.w.max = -0.0f; }
         }
 
         // Top down: Resolve flex and grow dimensions
@@ -939,6 +981,15 @@ export namespace Rev::Element {
                 // Resolve max
                 if (cSize.max.width) { child.resolved.size.w.max = cSize.max.width.resolve(compareValW); }
                 if (cSize.max.height) { child.resolved.size.h.max = cSize.max.height.resolve(compareValH); }
+
+                // Intrinsic max: a self-measured leaf's content max (computeLayout), used
+                // when no style max is set (style max above overrides it)
+                // Containers adopt a carried max only when promoted (unset width); an
+                // explicit Grow/Px/% container keeps its own sizing. Never below its min.
+                if (!set(child.resolved.size.w.max) && set(child.layout.size.w.max)
+                    && (child.children.empty() || !cSize.width)) {
+                    child.resolved.size.w.max = std::max(child.layout.size.w.max + child.resolved.min.paddingWidth, child.resolved.size.w.min);
+                }
 
                 // Override max if needed
                 if (cSize.width.type == Dist::Type::Grow && !set(child.resolved.size.w.max)) { child.resolved.size.w.max = 9999999.0f; }
@@ -1321,8 +1372,7 @@ export namespace Rev::Element {
 
                         float take = elem.resolved.grow(share, Axis::Horizontal);
                         availableElemWidth -= take;
-                    }
-                }
+                    }                }
             }
         }
 
@@ -1622,6 +1672,8 @@ export namespace Rev::Element {
         void onKeyDown(const std::function<void(Event&)>& listener) { listen(&Element::keyDown, listener); }
         void onKeyUp(const std::function<void(Event&)>& listener) { listen(&Element::keyUp, listener); }
         void onTextInput(const std::function<void(Event&)>& listener) { listen(&Element::textInput, listener); }
+        void onFileDrop(const std::function<void(Event&)>& listener) { listen(&Element::fileDrop, listener); }
+        void onContextMenu(const std::function<void(Event&)>& listener) { listen(&Element::contextMenuRequested, listener); }
 
         // Event propagation
         //--------------------------------------------------
@@ -1663,6 +1715,8 @@ export namespace Rev::Element {
         // When the element refreshes
         virtual void refresh(Event& e) {
 
+            Probe::refreshEnter(name, typeid(*this).name()); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
+
             if (!this->dirty.draw) {
 
                 this->dirty.draw = true;
@@ -1674,6 +1728,8 @@ export namespace Rev::Element {
             if (parent && !parent->dirty.draw) {
                 parent->refresh(e);
             }
+
+            Probe::refreshLeave(); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
         }
 
         // When the element gains focus
@@ -1937,6 +1993,7 @@ export namespace Rev::Element {
 
             // Scrolling shifts the child origin, so rects must be re-resolved.
             if (shared) { shared->layoutDirty = true; }
+            Probe::layoutDirty(Probe::Site::Scroll); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
 
             refresh(e);
             e.propagate = false;
@@ -1988,6 +2045,22 @@ export namespace Rev::Element {
                 if (child.targetFlags.focus) { child.textInput(e); }
                 if (!e.propagate) { return; }
             }
+        }
+
+        // When files are dropped on this element. The window calls it on the
+        // dropped-on element, then each ancestor, until e.propagate is false;
+        // it does not recurse into children.
+        virtual void fileDrop(Event& e) {
+            tell(&Element::fileDrop, e);
+        }
+
+        // When a context menu is requested over this element (e.menu). Same
+        // routing as fileDrop: the element under the pointer, then each ancestor,
+        // until a listener handles it by setting e.propagate = false.
+        // (Named contextMenuRequested, not contextMenu, so it hides no existing
+        // subclass member of that name.)
+        virtual void contextMenuRequested(Event& e) {
+            tell(&Element::contextMenuRequested, e);
         }
     };
 }
