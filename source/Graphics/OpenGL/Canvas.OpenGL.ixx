@@ -58,6 +58,7 @@ export namespace Rev::Graphics {
             glEnable(GL_BLEND);
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
+            commandBuffer = new CommandBuffer();
             transform = new UniformBuffer(context, sizeof(glm::mat4));
 
             // Group slot rows (std140, 32 bytes): r0 = (a, b, 0, tx), r1 = (c, d, 0, ty)
@@ -82,6 +83,11 @@ export namespace Rev::Graphics {
 
         // Destroy
         ~Canvas() {
+            if (commandBuffer) {
+                commandBuffer->end();
+                delete commandBuffer;
+                commandBuffer = nullptr;
+            }
             delete transform;
             delete identity;
             delete frameBuffer;
@@ -160,8 +166,20 @@ export namespace Rev::Graphics {
                 GL_STENCIL_BUFFER_BIT
             );
 
+            commandBuffer->begin();
+
             transform->bind(0);
             identity->bind(4);
+        }
+
+        // Execute the recorded command buffer
+        void draw() {
+
+            if (!commandBuffer) { return; }
+            if (commandBuffer->recording) {
+                commandBuffer->end();
+            }
+            commandBuffer->execute();
         }
 
         // We end the frame by blitting and swapping buffers (present)
@@ -169,6 +187,10 @@ export namespace Rev::Graphics {
 
             if (!window) { return; }
             requireCurrent("Canvas endFrame");
+
+            if (commandBuffer && commandBuffer->recording) {
+                draw();
+            }
 
             size_t targetWidth = window->size.w ? static_cast<size_t>(window->size.w) : 1;
             size_t targetHeight = window->size.h ? static_cast<size_t>(window->size.h) : 1;
@@ -203,9 +225,11 @@ export namespace Rev::Graphics {
         // Enable / disable writing to color buffer
         void colorWrite(bool enable) {
 
-            // Avoid redundant state changes
-            if (enable == flags.color) { return; }
-            else { flags.color = enable; }
+            flags.color = enable;
+            if (commandBuffer && commandBuffer->recording) {
+                commandBuffer->colorWrite(enable);
+                return;
+            }
 
             // Set color mask to enable/disable writing
             if (enable) { glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE); }
@@ -215,9 +239,11 @@ export namespace Rev::Graphics {
         // Enable / disable writing to stencil buffer
         void stencilWrite(bool enable) {
 
-            // Avoid redundant state changes
-            if (enable == flags.stencil ) { return; }
-            else { flags.stencil = enable; }
+            flags.stencil = enable;
+            if (commandBuffer && commandBuffer->recording) {
+                commandBuffer->stencilWrite(enable);
+                return;
+            }
 
             // Set stencil mask to enable/disable writing
             if (enable) { glStencilMask(0xFF); }
@@ -233,36 +259,63 @@ export namespace Rev::Graphics {
 
         // Set stencil depth
         void stencilDepth(size_t value) {
-            glStencilFunc(GL_LEQUAL, value, 0xFF);
+            if (commandBuffer && commandBuffer->recording) {
+                commandBuffer->stencilFunc(static_cast<GLint>(value));
+                return;
+            }
+            glStencilFunc(GL_LEQUAL, static_cast<GLint>(value), 0xFF);
         }
 
         // Set to all zeroes
         void stencilClear() {
-            glClearStencil(0.0f);
+            if (commandBuffer && commandBuffer->recording) {
+                commandBuffer->stencilClear(0);
+                return;
+            }
+            glClearStencil(0);
             glClear(GL_STENCIL_BUFFER_BIT);
         }
 
         // Fill stencil buffer with uniform value(s)
         void stencilFill(size_t value) {
-            glClearStencil(value);
+            if (commandBuffer && commandBuffer->recording) {
+                commandBuffer->stencilClear(static_cast<GLint>(value));
+                return;
+            }
+            glClearStencil(static_cast<GLint>(value));
             glClear(GL_STENCIL_BUFFER_BIT);
         }
 
         // Pushing to stencil (increasing depth where test passes)
         void stencilPush(size_t depth) {
-            glStencilFunc(GL_LEQUAL, depth, 0xFF);
+            if (commandBuffer && commandBuffer->recording) {
+                commandBuffer->stencilFunc(static_cast<GLint>(depth));
+                commandBuffer->stencilOp(GL_INCR);
+                return;
+            }
+            glStencilFunc(GL_LEQUAL, static_cast<GLint>(depth), 0xFF);
             glStencilOp(GL_KEEP, GL_KEEP, GL_INCR);
         }
 
         // Popping from stencil (decreasing depth where test passes)
         void stencilPop(size_t depth) {
-            glStencilFunc(GL_LEQUAL, depth, 0xFF);
+            if (commandBuffer && commandBuffer->recording) {
+                commandBuffer->stencilFunc(static_cast<GLint>(depth));
+                commandBuffer->stencilOp(GL_DECR);
+                return;
+            }
+            glStencilFunc(GL_LEQUAL, static_cast<GLint>(depth), 0xFF);
             glStencilOp(GL_KEEP, GL_KEEP, GL_DECR);
         }
 
         // Setting stencil (set depth where test passes)
         void stencilSet(size_t depth) {
-            glStencilFunc(GL_LEQUAL, depth, 0xFF);
+            if (commandBuffer && commandBuffer->recording) {
+                commandBuffer->stencilFunc(static_cast<GLint>(depth));
+                commandBuffer->stencilOp(GL_REPLACE);
+                return;
+            }
+            glStencilFunc(GL_LEQUAL, static_cast<GLint>(depth), 0xFF);
             glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
         }
 
@@ -274,6 +327,10 @@ export namespace Rev::Graphics {
         // touch raw GL state.
 
         void depthTest(bool enable) {
+            if (commandBuffer && commandBuffer->recording) {
+                commandBuffer->depthTest(enable);
+                return;
+            }
             if (enable) {
                 glEnable(GL_DEPTH_TEST);
                 glDepthFunc(GL_LEQUAL);
@@ -284,6 +341,10 @@ export namespace Rev::Graphics {
         }
 
         void depthWrite(bool enable) {
+            if (commandBuffer && commandBuffer->recording) {
+                commandBuffer->depthWrite(enable);
+                return;
+            }
             glDepthMask(enable ? GL_TRUE : GL_FALSE);
         }
 
@@ -293,6 +354,10 @@ export namespace Rev::Graphics {
         // so it wins/loses the depth test deterministically instead of z-fighting.
         // factor == units == 0 disables it.
         void depthBias(float factor, float units) {
+            if (commandBuffer && commandBuffer->recording) {
+                commandBuffer->depthBias(factor, units);
+                return;
+            }
             if (factor == 0.0f && units == 0.0f) {
                 glDisable(GL_POLYGON_OFFSET_FILL);
                 glPolygonOffset(0.0f, 0.0f);
@@ -304,6 +369,10 @@ export namespace Rev::Graphics {
         }
 
         void clearDepth() {
+            if (commandBuffer && commandBuffer->recording) {
+                commandBuffer->clearDepth();
+                return;
+            }
             glClearDepth(1.0);
             glClear(GL_DEPTH_BUFFER_BIT);
         }
@@ -312,11 +381,29 @@ export namespace Rev::Graphics {
         //--------------------------------------------------
 
         void drawArrays(Pipeline::Topology topology, size_t start, size_t verticesPer) {
-            glDrawArrays(topology, start, verticesPer);
+            if (commandBuffer && commandBuffer->recording) {
+                commandBuffer->drawArrays(topology, static_cast<GLint>(start), static_cast<GLsizei>(verticesPer));
+                return;
+            }
+            glDrawArrays(topology, static_cast<GLint>(start), static_cast<GLsizei>(verticesPer));
         }
 
         void drawArraysInstanced(Pipeline::Topology topology, size_t start, size_t verticesPer, size_t numInstances) {
-            glDrawArraysInstanced(topology, start, verticesPer, numInstances);
+            if (commandBuffer && commandBuffer->recording) {
+                commandBuffer->drawArraysInstanced(
+                    topology,
+                    static_cast<GLint>(start),
+                    static_cast<GLsizei>(verticesPer),
+                    static_cast<GLsizei>(numInstances)
+                );
+                return;
+            }
+            glDrawArraysInstanced(
+                topology,
+                static_cast<GLint>(start),
+                static_cast<GLsizei>(verticesPer),
+                static_cast<GLsizei>(numInstances)
+            );
         }
     };
 };

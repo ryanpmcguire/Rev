@@ -7,6 +7,7 @@ module;
 
 export module Rev.Graphics.Texture;
 
+import Rev.Graphics.CommandBuffer;
 import Rev.NativeWindow;
 
 export namespace Rev::Graphics {
@@ -199,7 +200,11 @@ export namespace Rev::Graphics {
             }
         }
 
-        void bind(GLuint unit = 0) {
+        inline void bind(GLuint unit = 0) {
+            if (CommandBuffer* cmd = CommandBuffer::Active()) {
+                cmd->bindTexture2D(unit, id);
+                return;
+            }
             glActiveTexture(GL_TEXTURE0 + unit);
             glBindTexture(GL_TEXTURE_2D, id);
         }

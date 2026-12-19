@@ -10,6 +10,7 @@ module;
 export module Rev.Graphics.Pipeline;
 
 import Rev.Core.Resource;
+import Rev.Graphics.CommandBuffer;
 import Rev.Graphics.Shader;
 import Rev.NativeWindow;
 
@@ -101,7 +102,11 @@ export namespace Rev::Graphics {
             }
         }
 
-        void bind() {
+        inline void bind() {
+            if (CommandBuffer* cmd = CommandBuffer::Active()) {
+                cmd->bindPipeline(id);
+                return;
+            }
             glUseProgram(id);
         }
     };

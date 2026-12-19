@@ -13,6 +13,7 @@ export module Rev.Graphics.VertexBuffer;
 
 import Rev.Core.Vertex;
 import Rev.Core.Vertex3;
+import Rev.Graphics.CommandBuffer;
 import Rev.NativeWindow;
 
 export namespace Rev::Graphics {
@@ -170,7 +171,11 @@ export namespace Rev::Graphics {
             glBindVertexArray(0);
         }
 
-        void bind() {
+        inline void bind() {
+            if (CommandBuffer* cmd = CommandBuffer::Active()) {
+                cmd->bindVao(vaoID);
+                return;
+            }
             glBindVertexArray(vaoID);
         }
 

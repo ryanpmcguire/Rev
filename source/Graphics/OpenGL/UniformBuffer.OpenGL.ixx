@@ -8,6 +8,7 @@ module;
 
 export module Rev.Graphics.UniformBuffer;
 
+import Rev.Graphics.CommandBuffer;
 import Rev.NativeWindow;
 
 export namespace Rev::Graphics {
@@ -76,7 +77,11 @@ export namespace Rev::Graphics {
             memcpy(data, value, size);
         }
 
-        void bind(GLuint bindingPoint) {
+        inline void bind(GLuint bindingPoint) {
+            if (CommandBuffer* cmd = CommandBuffer::Active()) {
+                cmd->bindUbo(bindingPoint, bufferID);
+                return;
+            }
             glBindBufferBase(GL_UNIFORM_BUFFER, bindingPoint, bufferID);
         }
 
