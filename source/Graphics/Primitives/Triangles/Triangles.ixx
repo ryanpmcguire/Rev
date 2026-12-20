@@ -224,6 +224,7 @@ export namespace Rev::Primitives {
 
         void compute() override {
 
+            const size_t prevVerts = numVerts;
             data->color = color;
 
             switch (topology) {
@@ -231,6 +232,8 @@ export namespace Rev::Primitives {
                 case (Topology::Strip): { this->doStrip(); break; }
                 case (Topology::List): { this->doList(); break; }
             }
+
+            if (numVerts != prevVerts && canvas) { canvas->invalidate(); }
         }
 
         void draw() override {

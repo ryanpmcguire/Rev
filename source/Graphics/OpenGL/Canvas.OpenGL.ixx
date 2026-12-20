@@ -165,19 +165,35 @@ export namespace Rev::Graphics {
                 GL_DEPTH_BUFFER_BIT |
                 GL_STENCIL_BUFFER_BIT
             );
+        }
 
+        inline void invalidate() noexcept {
+            flags.record = true;
+        }
+
+        // Start recording draw commands into the compiled command buffer
+        void beginRecord() {
+
+            if (!commandBuffer) { return; }
             commandBuffer->begin();
-
             transform->bind(0);
             identity->bind(4);
         }
 
-        // Execute the recorded command buffer
+        // Finish recording and mark the compiled command buffer up to date
+        void endRecord() {
+
+            if (!commandBuffer) { return; }
+            commandBuffer->end();
+            flags.record = false;
+        }
+
+        // Blindly execute the compiled command buffer
         void draw() {
 
             if (!commandBuffer) { return; }
             if (commandBuffer->recording) {
-                commandBuffer->end();
+                endRecord();
             }
             commandBuffer->execute();
         }

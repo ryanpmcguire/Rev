@@ -174,12 +174,17 @@ export namespace Rev::Primitives {
                 lineTotal += 1;
             }
 
-            segmentCount = 0;
-            if (pointTotal < 2) { return; }
+            const size_t prevSegments = segmentCount;
+            if (pointTotal < 2) {
+                segmentCount = 0;
+                if (prevSegments != 0 && canvas) { canvas->invalidate(); }
+                return;
+            }
 
             // Grow (never shrink) and write through the persistent mapping.
-            if (pointBuffer->count < pointTotal * 2) { pointBuffer->resize(pointTotal * 2); }
-            if (lineBuffer->count < lineTotal * LineTexels) { lineBuffer->resize(lineTotal * LineTexels); }
+            bool resized = false;
+            if (pointBuffer->count < pointTotal * 2) { pointBuffer->resize(pointTotal * 2); resized = true; }
+            if (lineBuffer->count < lineTotal * LineTexels) { lineBuffer->resize(lineTotal * LineTexels); resized = true; }
 
             float* pts = pointBuffer->floats();
             float* sty = lineBuffer->floats();
@@ -224,7 +229,11 @@ export namespace Rev::Primitives {
             block.pointCount = static_cast<float>(pointTotal);
             dataBuffer->set(&block);
 
-            segmentCount = pointTotal - 1;
+            const size_t nextSegments = pointTotal - 1;
+            segmentCount = nextSegments;
+            if ((resized || nextSegments != prevSegments) && canvas) {
+                canvas->invalidate();
+            }
         }
 
         // Draw: one instanced draw for every segment of every line.

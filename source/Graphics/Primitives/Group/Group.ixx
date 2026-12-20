@@ -79,11 +79,13 @@ export namespace Rev::Primitives {
             child->composed = {};
             children.push_back(child);
             members.push_back(child);
+            if (canvas) { canvas->invalidate(); }
         }
 
         // Any primitive. Those that read the slot are placed; the rest draw in px.
         void add(Primitive* primitive) {
             members.push_back(primitive);
+            if (canvas) { canvas->invalidate(); }
         }
 
         // The producer calls this in its destructor, before deleting the primitive.
@@ -91,6 +93,7 @@ export namespace Rev::Primitives {
             for (size_t i = 0; i < members.size(); i++) {
                 if (members[i] == primitive) {
                     members.erase(members.begin() + i);
+                    if (canvas) { canvas->invalidate(); }
                     break;
                 }
             }

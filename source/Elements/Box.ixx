@@ -33,6 +33,7 @@ export namespace Rev::Element {
         // comparing against prevRect, since layout can move us with no restyle).
         Core::RevisionObserver styleObs;
         Rect prevRect;
+        Overflow prevOverflow = Overflow::Unset;
 
         // Create
         Box(Element* parent, StyleList styles = {}, std::string name = "Box") : Element(parent, styles, name) {
@@ -81,6 +82,11 @@ export namespace Rev::Element {
             // These read already-resolved style values, with no rect dependency.
 
             if (styleChanged) {
+
+                if ((styleRef.overflow == Overflow::Hide) != (prevOverflow == Overflow::Hide)) {
+                    primitivesRev.inc();
+                }
+                prevOverflow = styleRef.overflow;
 
                 data.color = styleRef.background.color;
 

@@ -457,6 +457,7 @@ export namespace Rev::Element {
             // Register as the focused editable so view-level key handlers defer.
             if (editable && shared) {
                 shared->focusedText = this;
+                if (!wasFocused) { primitivesRev.inc(); }
             }
 
             if (selectAllOnFocus && !wasFocused) {
@@ -467,7 +468,11 @@ export namespace Rev::Element {
 
         void loseFocus(Event& e) override {
 
+            bool wasFocused = targetFlags.focus;
+
             Box::loseFocus(e);
+
+            if (editable && wasFocused) { primitivesRev.inc(); }
 
             if (shared && shared->focusedText == this) {
                 shared->focusedText = nullptr;

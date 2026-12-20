@@ -117,6 +117,7 @@ export namespace Rev::Primitives {
             svg->height = data->rect.h;
             
             svg->bake();
+            if (canvas) { canvas->invalidate(); }
         }
 
         // Draw color

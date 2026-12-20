@@ -139,6 +139,7 @@ export namespace Rev::Primitives {
 
             // Resolve font from the resource set by the element layer.
             Core::Resource res = fontResource.data ? fontResource : Arial_ttf;
+            Font* prevFont = font;
             font = fontAtlas->get(res, fontSize, canvas->details.scale);
 
             // Prepare vertices
@@ -183,7 +184,10 @@ export namespace Rev::Primitives {
                 }
             }
 
-            this->glyphCount = count;
+            if (count != this->glyphCount || font != prevFont) {
+                this->glyphCount = count;
+                if (canvas) { canvas->invalidate(); }
+            }
         }
 
         // Draw vertices

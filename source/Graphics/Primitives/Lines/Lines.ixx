@@ -178,6 +178,7 @@ export namespace Rev::Primitives {
             }
 
             data->color = color;
+            if (canvas) { canvas->invalidate(); }
         }
 
         void draw() override {

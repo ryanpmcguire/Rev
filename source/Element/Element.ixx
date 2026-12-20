@@ -72,6 +72,12 @@ export namespace Rev::Element {
 
             // Top-level windows registered by the application (e.g. tool settings popups).
             std::vector<void*>* windowGroup = nullptr;
+
+            // Monotonic clock for command-buffer topology: bumped whenever any
+            // element adds/removes/reorders primitives, toggles visibility/depth,
+            // or resizes a GPU draw buffer/count. Observed by Window::draw to
+            // decide whether to re-record the Canvas command buffer or replay it.
+            Core::RevisionFlag primitivesRev;
         };
 
         struct Dirty {
@@ -109,6 +115,11 @@ export namespace Rev::Element {
         // the incremental on-ramp from DirtyFlag to RevisionFlag.
         Core::RevisionFlag styleRev;
 
+        // Monotonic revision of this element's recorded primitive set / draw
+        // topology. Advancing this notifies shared->primitivesRev so Window
+        // re-records the command buffer on the next draw.
+        Core::RevisionFlag primitivesRev;
+
         Core::Dispatcher<Event>* dispatcher = nullptr;
 
         // Create
@@ -132,6 +143,10 @@ export namespace Rev::Element {
 
                 this->shared->dirty.restyle.push_back(this);
                 this->refresh(*shared->event);
+            });
+
+            primitivesRev.onUpdate([this]() {
+                if (this->shared) { this->shared->primitivesRev.inc(); }
             });
 
             this->styles = std::move(styles);
@@ -209,7 +224,10 @@ export namespace Rev::Element {
 
             children.push_back(child);
 
-            if (shared) { shared->layoutDirty = true; }
+            if (shared) {
+                shared->layoutDirty = true;
+                shared->primitivesRev.inc();
+            }
             Probe::layoutDirty(Probe::Site::ChildAdd); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
 
             child->refresh(*shared->event);
@@ -218,7 +236,10 @@ export namespace Rev::Element {
         void removeChild(Element* child) {
             auto it = std::find(children.begin(), children.end(), child);
             if (it != children.end()) { children.erase(it); }
-            if (shared) { shared->layoutDirty = true; }
+            if (shared) {
+                shared->layoutDirty = true;
+                shared->primitivesRev.inc();
+            }
             Probe::layoutDirty(Probe::Site::ChildRemove); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
         }
 
@@ -267,7 +288,10 @@ export namespace Rev::Element {
                 children.insert(targetIt + 1, child);
             }
 
-            if (shared) { shared->layoutDirty = true; }
+            if (shared) {
+                shared->layoutDirty = true;
+                shared->primitivesRev.inc();
+            }
             Probe::layoutDirty(Probe::Site::ChildMove); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
 
             if (shared && shared->event) {
@@ -276,6 +300,9 @@ export namespace Rev::Element {
         }
 
         void cascadeStyle() {
+
+            const bool wasHidden = resolved.hidden;
+            const int wasDepth = resolved.depth;
 
             // Set hidden state
             resolved.hidden = false;
@@ -296,8 +323,14 @@ export namespace Rev::Element {
             if (parent->resolved.disabled) { resolved.disabled = true; }
             if (resolved.disabled != wasDisabled) { styles.dirty = true; }
 
-            // Set depth
-            resolved.depth = parent->resolved.depth + 1 - resolved.style.zIndex;
+            // Set depth (root has parent == this, so anchor root at 0 instead of
+            // incrementing every frame)
+            const int baseDepth = (parent && parent != this) ? (parent->resolved.depth + 1) : 0;
+            resolved.depth = baseDepth - resolved.style.zIndex;
+
+            if (shared && (resolved.hidden != wasHidden || resolved.depth != wasDepth)) {
+                shared->primitivesRev.inc();
+            }
 
             // Accumulate opacity: own opacity scaled by the parent's effective
             // opacity, so it compounds down the tree just like depth.

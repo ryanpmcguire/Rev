@@ -15,6 +15,11 @@ export namespace Rev::Graphics {
         void beginFrame() {
             if (!window) throw std::logic_error("[DirectX] Canvas needs a window");
             DirectX::Canvas::beginFrame(window->size.w, window->size.h, window->scale);
+            flags.record = true;
         }
+        inline void invalidate() noexcept { flags.record = true; }
+        inline void beginRecord() {}
+        inline void endRecord() {}
+        inline void draw() {}
     };
 }

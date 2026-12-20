@@ -15,11 +15,12 @@ export namespace Rev::Primitives {
         // Create
         Primitive(Canvas* canvas) {
             this->canvas = canvas;
+            if (this->canvas) { this->canvas->invalidate(); }
         }
 
         // Destroy
         ~Primitive() {
-            
+            if (this->canvas) { this->canvas->invalidate(); }
         }
 
         virtual void compute() {

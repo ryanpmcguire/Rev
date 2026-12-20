@@ -104,7 +104,13 @@ export namespace Rev::Graphics {
             metal_framebuffer_begin_frame(context, frameBuffer->buffer);
 
             transform->bind(0);
+            flags.record = true;
         }
+
+        inline void invalidate() noexcept { flags.record = true; }
+        inline void beginRecord() {}
+        inline void endRecord() {}
+        inline void draw() {}
 
         void endFrame() {
 

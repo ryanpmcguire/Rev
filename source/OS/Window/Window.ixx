@@ -569,6 +569,7 @@ export namespace Rev {
         }
 
         long verifyFrame = 0; // VERIFIER (debug): primitives queue
+        Core::RevisionObserver primitivesObs;
 
         void draw(Event& e) override {
 
@@ -703,50 +704,75 @@ export namespace Rev {
             }
             primitives.clear();
 
-            //raphics::Canvas& canvas = *shared->canvas;
-            std::vector<Element*>& stencilStack = shared->stencilStack;
-
-            canvas.stencilReset(0);
-            Probe::stencilClear(); // PROBE (temporary, 2026-11-26): remove after the idle-frames diagnosis
-
-            // Draw all elements
+            // Draw all elements (re-record command buffer only when topology /
+            // primitive set changed; otherwise blindly replay the compiled buffer)
             //--------------------------------------------------
 
-            this->calcDrawList();
+            const bool canvasDirty = canvas.flags.record;
+            const bool revDirty = primitivesObs.changed(shared->primitivesRev);
+            const bool needRecord = canvasDirty || revDirty;
 
-            for (Element* element : drawList) {
+            if (needRecord) {
 
-                // Ignore self and hidden elements
-                if (element == this) { continue; }
+                canvas.beginRecord();
 
-                size_t size = stencilStack.size();
-                Element* back = size ? stencilStack.back() : nullptr;
+                std::vector<Element*>& stencilStack = shared->stencilStack;
 
-                // Ensure we don't run twice for the same element
-                if (back && back != this) {
+                canvas.stencilReset(0);
+                Probe::stencilClear(); // PROBE (temporary, 2026-11-26): remove after the idle-frames diagnosis
 
-                    // Every clip this element has left (nested Overflow::Hide
-                    // boxes can end together), not only the innermost.
-                    while (back && back != this && element->resolved.depth <= back->resolved.depth) {
+                this->calcDrawList();
 
-                        // Pop back, get new size
-                        stencilStack.pop_back();
-                        size = stencilStack.size();
-                        back = size ? stencilStack.back() : nullptr;
-                        canvas.stencilSet(size);
+                for (Element* element : drawList) {
 
-                        // Either draw stencil or reset
-                        if (back) { back->stencil(e); Probe::stencilDraw(); } // PROBE (temporary, 2026-11-26): remove after the idle-frames diagnosis
-                        else { canvas.stencilReset(0); Probe::stencilClear(); } // PROBE (temporary, 2026-11-26): remove after the idle-frames diagnosis
+                    // Ignore self and hidden elements
+                    if (element == this) { continue; }
+
+                    size_t size = stencilStack.size();
+                    Element* back = size ? stencilStack.back() : nullptr;
+
+                    // Ensure we don't run twice for the same element
+                    if (back && back != this) {
+
+                        // Every clip this element has left (nested Overflow::Hide
+                        // boxes can end together), not only the innermost.
+                        while (back && back != this && element->resolved.depth <= back->resolved.depth) {
+
+                            // Pop back, get new size
+                            stencilStack.pop_back();
+                            size = stencilStack.size();
+                            back = size ? stencilStack.back() : nullptr;
+                            canvas.stencilSet(size);
+
+                            // Either draw stencil or reset
+                            if (back) { back->stencil(e); Probe::stencilDraw(); } // PROBE (temporary, 2026-11-26): remove after the idle-frames diagnosis
+                            else { canvas.stencilReset(0); Probe::stencilClear(); } // PROBE (temporary, 2026-11-26): remove after the idle-frames diagnosis
+                        }
                     }
+
+                    // Do not draw hidden objects
+                    if (element->resolved.hidden) { continue; }
+
+                    element->draw(e);
+                    Probe::drawCall(); // PROBE (temporary, 2026-11-26): remove after the idle-frames diagnosis
                 }
 
-                // Do not draw hidden objects
-                if (element->resolved.hidden) { continue; }
+                canvas.endRecord();
 
-                element->draw(e);
-                Probe::drawCall(); // PROBE (temporary, 2026-11-26): remove after the idle-frames diagnosis
+                if (canvas.commandBuffer) {
+                    const auto& st = canvas.commandBuffer->stats;
+                    std::printf(
+                        "[CommandBuffer] re-recorded '%s' (%s%s): %zu cmds (%zu elided, %zu draws)\n",
+                        details.name.c_str(),
+                        canvasDirty ? "canvas" : "",
+                        revDirty ? (canvasDirty ? "+primitivesRev" : "primitivesRev") : "",
+                        st.recorded, st.elided, st.draws
+                    );
+                    std::fflush(stdout);
+                }
             }
+
+            canvas.draw();
 
             // Post-draw
             //--------------------------------------------------
