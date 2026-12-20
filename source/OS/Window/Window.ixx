@@ -582,8 +582,12 @@ export namespace Rev {
             // Reset before
             event.resetBeforeDispatch();
             // Everything refreshed since the last frame needs its primitives
-            // recomputed. Keep the list in shared so ~Element can remove itself.
-            for (Element* element : shared->dirty.refresh) { shared->dirty.primitives.push_back(element); }
+            // recomputed. Clear dirty.draw as we drain so subsequent refreshes
+            // (including on replay frames that skip element->draw) are never gated out.
+            for (Element* element : shared->dirty.refresh) {
+                element->dirty.draw = false;
+                shared->dirty.primitives.push_back(element);
+            }
             shared->dirty.refresh.clear();
             shared->stencilStack.clear();
 
@@ -631,12 +635,14 @@ export namespace Rev {
                 Probe::frameRequested("animate"); // PROBE (temporary, 2026-11-26): remove after the idle-frames diagnosis
                 requestNextFrame();
 
-                // Relayout only while a layout-affecting transition is live.
+                // Keep animating elements queued for computePrimitives on replay
+                // frames (even when Element::draw is skipped), and relayout only
+                // while a layout-affecting transition is live.
                 for (Element* element : animate) {
+                    shared->dirty.primitives.push_back(element);
                     if (element->animatesLayout) {
                         shared->layoutDirty = true;
                         Probe::layoutDirty(Probe::Site::AnimatesLayout); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
-                        break;
                     }
                 }
             }
@@ -648,8 +654,12 @@ export namespace Rev {
 
             // Refreshes raised during this frame (restyle, animate) join the queue.
             std::vector<Element*>& primitives = shared->dirty.primitives;
-            for (Element* element : shared->dirty.refresh) { primitives.push_back(element); }
+            for (Element* element : shared->dirty.refresh) {
+                element->dirty.draw = false;
+                primitives.push_back(element);
+            }
             shared->dirty.refresh.clear();
+            this->dirty.draw = false;
 
             bool relaid = shared->layoutDirty;
             if (shared->layoutDirty) {
@@ -663,7 +673,9 @@ export namespace Rev {
 
                     if (element->resolved.hidden) { continue; }
 
+                    element->dirty.draw = false;
                     element->computePrimitives(e);
+                    if (element->draws == 0) { element->draws = 1; }
                 }
                 Probe::primitivesPass(true, long(topDown.size())); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
             }
@@ -676,7 +688,9 @@ export namespace Rev {
                     Element* element = primitives[i];
                     if (element->resolved.hidden) { continue; }
 
+                    element->dirty.draw = false;
                     element->computePrimitives(e);
+                    if (element->draws == 0) { element->draws = 1; }
                 }
                 Probe::primitivesPass(false, long(primitives.size())); // PROBE (temporary, 2026-11-23): remove after the hover-cascade diagnosis
 

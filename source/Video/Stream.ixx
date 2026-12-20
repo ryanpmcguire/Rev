@@ -288,6 +288,26 @@ export namespace Rev::Video {
             return textures->current();
         }
 
+        // Snapshot of the context's 2-slot texture ring after uploading any new frame,
+        // so displays can bind both slots once and flip activeSlot via UBO without
+        // re-recording the command buffer.
+        struct RingView {
+            Graphics::Texture* slot0 = nullptr;
+            Graphics::Texture* slot1 = nullptr;
+            uint32_t active = 0u;
+        };
+
+        RingView currentRing(void* context) {
+            current(context);
+            Textures* textures = texturesIn(context);
+            if (!textures || textures->ring.empty()) { return {}; }
+            RingView view;
+            view.slot0 = textures->ring[0];
+            view.slot1 = (textures->ring.size() > 1) ? textures->ring[1] : nullptr;
+            view.active = static_cast<uint32_t>(textures->shown % 2);
+            return view;
+        }
+
         // The Textures of `context`, or nullptr when no display there is attached.
         Textures* texturesIn(void* context) {
             std::scoped_lock lock(mutex);

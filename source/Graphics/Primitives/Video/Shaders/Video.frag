@@ -4,6 +4,7 @@ in vec2 fragUV;
 out vec4 outColor;
 
 layout(binding = 0) uniform sampler2D videoTexture;
+layout(binding = 1) uniform sampler2D videoTexture1;
 layout(std140, binding = 1) uniform Data {
     float x, y, w, h;
     float u, v, uw, vh;
@@ -15,7 +16,8 @@ layout(std140, binding = 1) uniform Data {
     vec4 outputWhite;
     uint pixelFormat;
     uint useHomography;
-    float padding1, padding2;
+    uint textureSlot;
+    float padding2;
     vec4 uvH0;
     vec4 uvH1;
     vec4 uvH2;
@@ -37,7 +39,9 @@ void main() {
         }
     }
 
-    outColor = texture(videoTexture, sampleUV);
+    outColor = (textureSlot == 0u)
+        ? texture(videoTexture, sampleUV)
+        : texture(videoTexture1, sampleUV);
     if (pixelFormat == 1u) {
         outColor = vec4(outColor.rrr, 1.0);
     }

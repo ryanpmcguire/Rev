@@ -74,7 +74,7 @@ export namespace Rev::Primitives {
             Channels outputWhite;
             uint32_t pixelFormat = static_cast<uint32_t>(Core::PixelFormat::RGBA8);
             uint32_t useHomography = 0u;
-            float padding1 = 0.0f;
+            uint32_t textureSlot = 0u;
             float padding2 = 0.0f;
             float uvH0[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
             float uvH1[4] = { 0.0f, 1.0f, 0.0f, 0.0f };
@@ -84,6 +84,7 @@ export namespace Rev::Primitives {
         UniformBuffer* databuff = nullptr;
         Data* data = nullptr;
         Texture* texture = nullptr;
+        Texture* texture1 = nullptr;
         bool ownsTexture = false;
         Settings settings;
 
@@ -134,10 +135,12 @@ export namespace Rev::Primitives {
 
             if (!ownsTexture) {
                 texture = nullptr;
+                texture1 = nullptr;
                 ownsTexture = true;
             }
 
             data->pixelFormat = static_cast<uint32_t>(format);
+            data->textureSlot = 0u;
 
             size_t channels = (format == Core::PixelFormat::R8) ? 1 : 4;
 
@@ -149,6 +152,7 @@ export namespace Rev::Primitives {
                     .height = height,
                     .channels = channels
                 });
+                if (canvas) { canvas->invalidate(); }
                 return;
             }
 
@@ -158,14 +162,32 @@ export namespace Rev::Primitives {
         // A producer owns this texture.  Drawing only binds it; it never uploads
         // pixels or destroys the producer's allocation.
         void setTexture(Texture* source, Core::PixelFormat format) {
+            const bool changed = (texture != source || texture1 != nullptr);
             if (texture != source && ownsTexture) { delete texture; }
             texture = source;
+            texture1 = nullptr;
             ownsTexture = false;
             data->pixelFormat = static_cast<uint32_t>(format);
+            data->textureSlot = 0u;
+            if (changed && canvas) { canvas->invalidate(); }
         }
 
-        void draw() override {
-            if (!texture) { return; }
+        // Bind a 2-slot ring of producer-owned textures permanently in the command
+        // buffer and select which slot to sample via UBO (zero re-records per frame).
+        void setTextureRing(Texture* slot0, Texture* slot1, uint32_t activeSlot, Core::PixelFormat format) {
+            const bool changed = (texture != slot0 || texture1 != slot1);
+            if (ownsTexture) {
+                delete texture;
+                ownsTexture = false;
+            }
+            texture = slot0;
+            texture1 = slot1;
+            data->pixelFormat = static_cast<uint32_t>(format);
+            data->textureSlot = (activeSlot != 0u && slot1 != nullptr) ? 1u : 0u;
+            if (changed && canvas) { canvas->invalidate(); }
+        }
+
+        void compute() override {
             data->exposure = settings.exposure;
             data->contrast = settings.contrast;
             data->saturation = settings.saturation;
@@ -187,10 +209,17 @@ export namespace Rev::Primitives {
             data->uvH2[1] = settings.homography.m[7];
             data->uvH2[2] = settings.homography.m[8];
             data->uvH2[3] = 0.0f;
+        }
+
+        void draw() override {
+            if (!texture && !texture1) { return; }
+            Texture* t0 = texture ? texture : texture1;
+            Texture* t1 = texture1 ? texture1 : texture;
             pipeline->bind();
             vertices->bind();
             databuff->bind(1);
-            texture->bind(0);
+            t0->bind(0);
+            t1->bind(1);
             canvas->drawArraysInstanced(Pipeline::Topology::TriangleFan, 0, 6, 1);
         }
     };

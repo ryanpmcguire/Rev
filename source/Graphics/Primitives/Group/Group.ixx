@@ -79,6 +79,7 @@ export namespace Rev::Primitives {
             child->composed = {};
             children.push_back(child);
             members.push_back(child);
+            child->composeTree();
             if (canvas) { canvas->invalidate(); }
         }
 
@@ -106,12 +107,23 @@ export namespace Rev::Primitives {
         }
 
         // Give this group its transform into its parent's units. Unchanged costs nothing.
+        // Eagerly composes this subtree's UBOs so retained CommandBuffer replays see
+        // the updated transform immediately without needing Group::draw() to run.
         void place(const Transform& transform) {
             if (std::memcmp(&transform, &toParent, sizeof(Transform)) == 0) {
                 return;
             }
             toParent = transform;
             placement++;
+            composeTree();
+        }
+
+        // Recompose this group and all descendant groups.
+        void composeTree() {
+            compose();
+            for (Group* child : children) {
+                if (child) { child->composeTree(); }
+            }
         }
 
         // Recompose only when the parent or the placement moved; one buffer write.

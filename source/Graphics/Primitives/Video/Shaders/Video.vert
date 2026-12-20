@@ -14,7 +14,8 @@ layout(std140, binding = 1) uniform Data {
     vec4 outputWhite;
     uint pixelFormat;
     uint useHomography;
-    float padding1, padding2;
+    uint textureSlot;
+    float padding2;
     vec4 uvH0;
     vec4 uvH1;
     vec4 uvH2;

@@ -174,18 +174,19 @@ export namespace Rev::Element {
                 if (stream) { stream->attach(context); }
             }
 
-            // The stream uploads only a new revision; otherwise this binds what is already there.
+            // The stream uploads only a new revision; bind both ring slots once and
+            // select the active slot via UBO so live video never re-records the
+            // command buffer once both ring textures are allocated.
             size_t frameWidth = 0;
             size_t frameHeight = 0;
             if (stream) {
-                Graphics::Texture* texture = stream->current(context);
-                if (texture) {
+                const auto ring = stream->currentRing(context);
+                Graphics::Texture* activeTex = (ring.active == 1u && ring.slot1) ? ring.slot1 : ring.slot0;
+                if (activeTex) {
                     frameWidth = stream->description.width;
                     frameHeight = stream->description.height;
-                    if (texture != shownTexture) {
-                        video->setTexture(texture, stream->description.format);
-                        shownTexture = texture;
-                    }
+                    video->setTextureRing(ring.slot0, ring.slot1, ring.active, stream->description.format);
+                    shownTexture = activeTex;
                 }
             }
 
@@ -193,6 +194,7 @@ export namespace Rev::Element {
             data.rect = rect.rounded();
             data.uv = { 0, 0, 1, 1 };
             data.opacity = resolved.opacity;
+            video->compute();
 
             // Fit only a sized frame into a sized rect; info below is filled either way,
             // so it always describes what data.rect draws.
