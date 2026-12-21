@@ -38,6 +38,8 @@ export namespace Rev::Graphics {
         void* context = nullptr;
         void* data = nullptr;
         size_t size = 0;
+        size_t capacity = 0; // allocated vertex count (grow-only for mapped buffers)
+        bool isStatic = false;
 
         VertexBuffer(void* context, Params params) {
 
@@ -105,13 +107,20 @@ export namespace Rev::Graphics {
 
             NativeWindow::requireContext(context, "VertexBuffer resize");
 
-            // If no change, do nothing
-            if (newNum == params.num) { return; }
-            else { params.num = newNum; }
+            // Grow-only for persistently mapped buffers: shrinking never tears down
+            // immutable GPU storage or stalls the pipeline (e.g. pooled Text slots).
+            if (!isStatic && newNum <= capacity && (newNum == 0 || data != nullptr)) {
+                params.num = newNum;
+                return;
+            }
+
+            params.num = newNum;
+            capacity = newNum;
+            isStatic = false;
 
             // Derive vertex size, calculate buffer size
             size_t vertSize = sizeof(float) * std::accumulate(params.attribs.begin(), params.attribs.end(), 0);
-            size = params.num * vertSize;
+            size = capacity * vertSize;
             
             // Delete previous buffer
             if (data) {
@@ -164,6 +173,54 @@ export namespace Rev::Graphics {
                     glVertexAttribDivisor(static_cast<GLuint>(idx), static_cast<GLuint>(params.divisor));
                 }
 
+                idx += 1;
+                offset += attrib;
+            }
+
+            glBindVertexArray(0);
+        }
+
+        // Upload static geometry into device-local VRAM (GL_STATIC_DRAW, non-mapped).
+        // Avoids streaming large static meshes (e.g. 500k+ triangle PDFs) over PCIe
+        // from host-mapped persistent-coherent memory on every frame.
+        void setStatic(const void* src, size_t newNum) {
+
+            NativeWindow::requireContext(context, "VertexBuffer setStatic");
+
+            if (data) {
+                glBindBuffer(GL_ARRAY_BUFFER, bufferID);
+                glUnmapBuffer(GL_ARRAY_BUFFER);
+                data = nullptr;
+            }
+            if (bufferID) {
+                glDeleteBuffers(1, &bufferID);
+                bufferID = 0;
+            }
+
+            params.num = newNum;
+            capacity = newNum;
+            isStatic = true;
+
+            size_t vertSize = sizeof(float) * std::accumulate(params.attribs.begin(), params.attribs.end(), 0);
+            size = params.num * vertSize;
+
+            if (!size || !src) {
+                glBindVertexArray(0);
+                return;
+            }
+
+            glBindVertexArray(vaoID);
+            glGenBuffers(1, &bufferID);
+            glBindBuffer(GL_ARRAY_BUFFER, bufferID);
+            glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(size), src, GL_STATIC_DRAW);
+
+            size_t idx = 0, offset = 0;
+            for (size_t attrib : params.attribs) {
+                glVertexAttribPointer(static_cast<GLuint>(idx), static_cast<GLint>(attrib), GL_FLOAT, GL_FALSE, static_cast<GLsizei>(vertSize), (void*)(offset * sizeof(float)));
+                glEnableVertexAttribArray(static_cast<GLuint>(idx));
+                if (params.divisor) {
+                    glVertexAttribDivisor(static_cast<GLuint>(idx), static_cast<GLuint>(params.divisor));
+                }
                 idx += 1;
                 offset += attrib;
             }

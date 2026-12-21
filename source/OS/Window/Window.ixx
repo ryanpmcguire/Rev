@@ -264,6 +264,9 @@ export namespace Rev {
             //--------------------------------------------------
 
             shared->canvas = new Graphics::Canvas(window);
+            shared->showContextMenu = [this](const std::vector<std::wstring>& labels) -> unsigned {
+                return window ? window->contextMenu(labels) : 0u;
+            };
             event.canvas = shared->canvas;
 
             // Children

@@ -26,7 +26,5 @@ void main() {
 
     //FragColor = vec4(color.rgb, punchy * color.a);
     FragColor = vec4(color.rgb, color.a * a);
-    gl_FragDepth = depth;
-
     FragColor.a *= opacity; // Opacity
 }

@@ -11,7 +11,5 @@ out vec4 FragColor;
 void main()
 {
     FragColor = vColor;
-    gl_FragDepth = depth;
-
     FragColor.a *= opacity; // Opacity
 }

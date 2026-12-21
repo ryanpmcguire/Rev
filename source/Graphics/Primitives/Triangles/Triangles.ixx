@@ -72,6 +72,7 @@ export namespace Rev::Primitives {
         Topology topology;
         Data* data = nullptr;
         bool dirty = true;
+        bool staticStorage = false;
 
         Color color = { 1, 1, 1, 1 };
 
@@ -90,6 +91,8 @@ export namespace Rev::Primitives {
 
             std::vector<Vertex>* left;
             std::vector<Vertex>* right;
+
+            bool staticStorage;
         };
         
         // Create
@@ -99,6 +102,7 @@ export namespace Rev::Primitives {
             //--------------------------------------------------
 
             topology = params.topology;
+            staticStorage = params.staticStorage;
 
             if (params.center) { pCenter = params.center; }
             else { pCenter = &center; }
@@ -218,8 +222,15 @@ export namespace Rev::Primitives {
             std::vector<Vertex>& source = *pPoints;
             numVerts = source.size() - source.size() % 3;
             numFaces = numVerts / 3;
-            vertices->resize(numVerts);
-            std::copy_n(source.begin(), numVerts, vertices->verts());
+            if (staticStorage) {
+                vertices->setStatic(numVerts ? source.data() : nullptr, numVerts);
+            }
+            else {
+                vertices->resize(numVerts);
+                if (numVerts) {
+                    std::copy_n(source.begin(), numVerts, vertices->verts());
+                }
+            }
         }
 
         void compute() override {

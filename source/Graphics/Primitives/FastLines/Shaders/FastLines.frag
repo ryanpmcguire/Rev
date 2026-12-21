@@ -42,8 +42,11 @@ void main() {
     // Center the antialiasing band on the true stroke edge (v_half) rather than
     // adding the whole feather outside it. Otherwise a thin stroke blooms by ~v_aa
     // on each side and a 1px line reads as 2-3px. Now strokeWidth is the real width.
+    // When v_aa <= 0 (smoothing == 0), use a hard pixel-exact step with zero feather.
     float d = dist - v_half;
-    float alpha = 1.0 - smoothstep(-0.5 * v_aa, 0.5 * v_aa, d);
+    float alpha = (v_aa <= 0.0)
+        ? ((d <= 0.0) ? 1.0 : 0.0)
+        : (1.0 - smoothstep(-0.5 * v_aa, 0.5 * v_aa, d));
 
     // Dashing (uniform branch; solid lines skip it). Position along the line is
     // v_start plus the projection onto this segment; fans hold the state at p0.
@@ -55,7 +58,10 @@ void main() {
         float s = mod(v_start + along, period);
         float out0 = max(-s, s - uDash);
         float out1 = max(-(s - period), (s - period) - uDash);
-        alpha *= 1.0 - smoothstep(-0.5 * v_aa, 0.5 * v_aa, min(out0, out1));
+        float dashD = min(out0, out1);
+        alpha *= (v_aa <= 0.0)
+            ? ((dashD <= 0.0) ? 1.0 : 0.0)
+            : (1.0 - smoothstep(-0.5 * v_aa, 0.5 * v_aa, dashD));
     }
 
     if (alpha <= 0.0) { discard; }

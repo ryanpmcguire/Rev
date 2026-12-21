@@ -78,6 +78,9 @@ export namespace Rev::Element {
             // or resizes a GPU draw buffer/count. Observed by Window::draw to
             // decide whether to re-record the Canvas command buffer or replay it.
             Core::RevisionFlag primitivesRev;
+
+            // Native OS popup context menu (returns 1-based index, or 0 if dismissed).
+            std::function<unsigned(const std::vector<std::wstring>&)> showContextMenu;
         };
 
         struct Dirty {

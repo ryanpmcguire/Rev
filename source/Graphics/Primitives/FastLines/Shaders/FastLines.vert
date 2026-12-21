@@ -116,6 +116,19 @@ void main() {
     vec2 prev = hasPrev ? fetch(i0 - 1) : p0;
     vec2 next = hasNext ? fetch(i1 + 1) : p1;
 
+    // Zero-smoothing mode: snap endpoints to exact pixel centers (odd widths) or
+    // pixel boundaries (even widths) so axis-aligned strokes render razor-sharp
+    // at their exact integer pixel width with zero sub-pixel feathering.
+    bool crisp = (uSmoothing <= 0.0);
+    if (crisp) {
+        float snapOff = mod(floor(uStrokeWidth + 0.5), 2.0) * 0.5;
+        float bias = 0.5 - snapOff;
+        p0   = floor(p0   + bias) + snapOff;
+        p1   = floor(p1   + bias) + snapOff;
+        prev = floor(prev + bias) + snapOff;
+        next = floor(next + bias) + snapOff;
+    }
+
     vec2 segVec = p1 - p0;
     float segLen = length(segVec);
     vec2 segDir = (segLen > 1e-6) ? segVec / segLen : vec2(1.0, 0.0);
@@ -124,9 +137,9 @@ void main() {
     float prevLen = hasPrev ? length(p0 - prev) : 0.0;
     float nextLen = hasNext ? length(next - p1) : 0.0;
 
-    float aa  = uSmoothing + 1.0;
+    float aa  = crisp ? 0.0 : (uSmoothing + 1.0);
     float hw  = 0.5 * uStrokeWidth;
-    float ext = hw + aa;
+    float ext = hw + (crisp ? 0.5 : aa);
 
     vec2 dirIn  = hasPrev ? normalize(p0 - prev) : segDir;
     vec2 dirOut = hasNext ? normalize(next - p1) : segDir;

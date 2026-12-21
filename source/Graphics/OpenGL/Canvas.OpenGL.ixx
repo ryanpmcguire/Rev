@@ -250,12 +250,17 @@ export namespace Rev::Graphics
             glBindFramebuffer(GL_READ_FRAMEBUFFER, frameBuffer->buffer);
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
 
-            // Ensure any newly exposed default-framebuffer area is initialized.
+            // Ensure any newly exposed default-framebuffer area is initialized
+            // (only needed mid-resize when the offscreen FBO is smaller than the window;
+            // otherwise glBlitFramebuffer overwrites 100% of the target pixels).
             glViewport(0, 0, static_cast<GLsizei>(targetWidth), static_cast<GLsizei>(targetHeight));
             glDisable(GL_SCISSOR_TEST);
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-            glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
-            glClear(GL_COLOR_BUFFER_BIT);
+            if (details.width < targetWidth || details.height < targetHeight)
+            {
+                glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
+                glClear(GL_COLOR_BUFFER_BIT);
+            }
 
             // Copy (blit). Use the actual drawable size as the destination so
             // live-resize frames never leave newly exposed regions untouched.
