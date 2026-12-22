@@ -203,6 +203,7 @@ export namespace Rev::Element::Lite {
         // Registered primitive & caller payload (no ID indirection)
         Primitives::Primitive* primitive = nullptr;
         void* user = nullptr;
+        bool alive = false;
         const Handler* handler = nullptr;
         Callbacks* callbacks = nullptr;
         Affine* affine = nullptr;
@@ -490,13 +491,30 @@ export namespace Rev::Element::Lite {
             void* user = nullptr
         ) {
             Node* n = nodeArena.alloc();
+            n->alive = true;
             n->primitive = primitive;
             n->handler = handler;
             n->user = user;
-            attachChild(parent ? parent : &root, n);
+            Node* targetParent = (parent && parent->alive) ? parent : &root;
+            attachChild(targetParent, n);
             bvhDirty = true;
             orderDirty = true;
             return n;
+        }
+
+        // Safely move an existing live node to `newParent` (null => root),
+        // rejecting any cycle (where `newParent` is `n` or a descendant of `n`).
+        void reparent(Node* n, Node* newParent) {
+            if (!n || !n->alive || n == &root) { return; }
+            Node* dst = (newParent && newParent->alive) ? newParent : &root;
+            if (n->parent == dst) { return; }
+            for (Node* p = dst; p != nullptr; p = p->parent) {
+                if (p == n) { return; } // prevent cycle
+            }
+            detachChild(n);
+            attachChild(dst, n);
+            bvhDirty = true;
+            orderDirty = true;
         }
 
         // Convenience: register a world-space rect primitive
@@ -556,18 +574,24 @@ export namespace Rev::Element::Lite {
         }
 
         void destroy(Node* n) {
-            if (!n || n == &root) { return; }
+            if (!n || !n->alive || n == &root) { return; }
+            n->alive = false;
+            detachChild(n);
             // Destroy children first
             Node* child = n->firstChild;
+            n->firstChild = nullptr;
+            n->lastChild = nullptr;
             while (child) {
                 Node* next = child->nextSibling;
+                child->parent = nullptr;
+                child->prevSibling = nullptr;
+                child->nextSibling = nullptr;
                 destroy(child);
                 child = next;
             }
-            detachChild(n);
             removeFromActive(n);
-            if (n->affine) { affineArena.free(n->affine); }
-            if (n->callbacks) { callbackArena.free(n->callbacks); }
+            if (n->affine) { affineArena.free(n->affine); n->affine = nullptr; }
+            if (n->callbacks) { callbackArena.free(n->callbacks); n->callbacks = nullptr; }
             nodeArena.free(n);
             bvhDirty = true;
             orderDirty = true;
@@ -840,17 +864,19 @@ export namespace Rev::Element::Lite {
             }
         }
 
-        static void assignOrder(Node* n, uint32_t& seq) {
+        static void assignOrder(Node* n, uint32_t& seq, uint32_t depth = 0) {
+            if (!n || depth > 128) { return; }
             n->drawOrder = seq++;
             for (Node* c = n->firstChild; c; c = c->nextSibling) {
-                assignOrder(c, seq);
+                assignOrder(c, seq, depth + 1);
             }
         }
 
-        void collectBvhNodes(Node* n) {
+        void collectBvhNodes(Node* n, uint32_t depth = 0) {
+            if (!n || depth > 128) { return; }
             for (Node* c = n->firstChild; c; c = c->nextSibling) {
                 if (!c->hidden) {
-                    if (c->interactive && (c->bounds.w > 0.0f || c->bounds.h > 0.0f || c->hitSlopPx > 0.0f || c->shape == Shape::Custom)) {
+                    if (c->bounds.w > 0.0f || c->bounds.h > 0.0f || c->hitSlopPx > 0.0f || c->shape == Shape::Custom) {
                         c->inBvh = true;
                         if (c->hitSlopPx > maxHitSlopPx) { maxHitSlopPx = c->hitSlopPx; }
                         bvhBuildScratch.push_back(c);
@@ -858,7 +884,10 @@ export namespace Rev::Element::Lite {
                     else {
                         c->inBvh = false;
                     }
-                    collectBvhNodes(c);
+                    collectBvhNodes(c, depth + 1);
+                }
+                else {
+                    c->inBvh = false;
                 }
             }
         }
