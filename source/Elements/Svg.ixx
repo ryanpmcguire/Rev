@@ -45,7 +45,7 @@ export namespace Rev::Element {
 
             if (resolved.hidden) { return; }
 
-            const Rect bounds = this->rect.rounded().translate({ 0.0, 0.0 });
+            const Rect bounds = this->rect;
 
             if (bounds.w <= 0.0f || bounds.h <= 0.0f) { return; }
 

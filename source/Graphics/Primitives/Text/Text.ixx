@@ -156,7 +156,7 @@ export namespace Rev::Primitives {
             vertices->resize(drawn);
             CharVertex* verts = (CharVertex*)vertices->data;
 
-            data->pos = { std::round(xPos), std::round(yPos) };
+            data->pos = { xPos, yPos };
 
             float x = xPos;
             float y = yPos + font->ascent;

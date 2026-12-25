@@ -4,6 +4,7 @@ layout(location = 0) in float dummyVertexID;
 
 layout(std140, binding = 0) uniform Transform {
     mat4 uProjection;
+    float uScale;
 };
 
 layout(std140, binding = 1) uniform Data {
@@ -30,6 +31,12 @@ void main() {
     vec2 cornerOffset = offsets[vid];
     vec2 origin = vec2(x, y);
     vec2 size = vec2(w, h);
+    if (rotation == 0.0) {
+        vec2 p0 = floor(origin * uScale + 0.5) / uScale;
+        vec2 p1 = floor((origin + size) * uScale + 0.5) / uScale;
+        origin = p0;
+        size = max(p1 - p0, vec2(0.0));
+    }
 
     // Local quad position
     vec2 pxPos = origin + cornerOffset * size;

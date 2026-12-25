@@ -35,6 +35,13 @@ export namespace Rev::Graphics
             float scale = 1.0f;
         };
 
+        struct TransformData
+        {
+            glm::mat4 projection;
+            float scale = 1.0f;
+            float pad[3] = {0.0f, 0.0f, 0.0f};
+        };
+
         // Context management
         void *context = nullptr; // (context is unused)
         NativeWindow *window = nullptr;
@@ -64,7 +71,7 @@ export namespace Rev::Graphics
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
             commandBuffer = new CommandBuffer();
-            transform = new UniformBuffer(context, sizeof(glm::mat4));
+            transform = new UniformBuffer(context, sizeof(TransformData));
 
             // Group slot rows (std140, 32 bytes): r0 = (a, b, 0, tx), r1 = (c, d, 0, ty)
             float rows[8] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
@@ -151,7 +158,10 @@ export namespace Rev::Graphics
 
                 // Resize framebuffer, bind transform
                 frameBuffer->resize(details.width, details.height);
-                transform->set(&projection);
+                TransformData transformData{
+                    projection,
+                    details.scale > 0.0f ? details.scale : 1.0f};
+                transform->set(&transformData);
                 flags.record = true;
                 flags.resize = false;
             }

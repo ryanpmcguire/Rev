@@ -191,7 +191,7 @@ export namespace Rev::Element {
             }
 
             auto& data = *video->data;
-            data.rect = rect.rounded();
+            data.rect = rect;
             data.uv = { 0, 0, 1, 1 };
             data.opacity = resolved.opacity;
             video->compute();
@@ -215,9 +215,7 @@ export namespace Rev::Element {
                         data.rect.w = rect.h * sourceAspect;
                         data.rect.x = rect.x + (rect.w - data.rect.w) * 0.5f;
                     }
-                    // Whole pixels: a session-dependent sub-pixel phase changes which
-                    // texels are sampled and therefore the apparent sharpness.
-                    data.rect = data.rect.rounded();
+                    // Physical-pixel snapping happens in Video.vert.
                 }
                 else if (params.fit == Fit::Cover) {
                     if (sourceAspect > targetAspect) {

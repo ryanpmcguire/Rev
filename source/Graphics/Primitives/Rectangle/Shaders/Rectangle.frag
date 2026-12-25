@@ -5,6 +5,8 @@ DEFINITIONS
 in vec2 fragLocalPos;
 in vec4 cornerMask;
 in vec4 sideMask;
+flat in vec4 fragRect;
+flat in vec4 fragBorders;
 
 out vec4 FragColor;
 
@@ -55,8 +57,8 @@ float roundedBoxSDF(vec2 p, vec2 halfSize, float radius) {
 
 void main() {
 
-    // Compute basic dimensions
-    vec2 rectCenter = vec2(x + w * 0.5, y + h * 0.5);
+    // Compute basic dimensions (snapped in Rectangle.vert)
+    vec2 rectCenter = fragRect.xy + fragRect.zw * 0.5;
     vec2 localPos = fragLocalPos - rectCenter;
 
     // Choose side and corner
@@ -67,10 +69,10 @@ void main() {
 
     // Choose corner radius, border width, and color
     float cornerRadius = mCorner.x * tl + mCorner.y * tr + mCorner.z * bl + mCorner.w * br;
-    float borderWidth = mSide.x * l_width + mSide.y * r_width + mSide.z * t_width + mSide.w * b_width;
+    float borderWidth = mSide.x * fragBorders.x + mSide.y * fragBorders.y + mSide.z * fragBorders.z + mSide.w * fragBorders.w;
     
     // Calculate outer and inner half-size (accounting for border width)
-    vec2 outerHalfSize = vec2(w, h) * 0.5;
+    vec2 outerHalfSize = fragRect.zw * 0.5;
     vec2 innerHalfSize = max(outerHalfSize - vec2(borderWidth), vec2(0.0));
 
     // Choose corner radius, calc inner and outer based on size and border width

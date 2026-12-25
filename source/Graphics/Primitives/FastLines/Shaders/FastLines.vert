@@ -16,6 +16,7 @@
 
 layout(std140, binding = 0) uniform Transform {
     mat4 uProjection;
+    float uScale;
 };
 
 // All lines packed into one buffer (see FastLines.ixx for the layout):
@@ -116,17 +117,21 @@ void main() {
     vec2 prev = hasPrev ? fetch(i0 - 1) : p0;
     vec2 next = hasNext ? fetch(i1 + 1) : p1;
 
-    // Zero-smoothing mode: snap endpoints to exact pixel centers (odd widths) or
-    // pixel boundaries (even widths) so axis-aligned strokes render razor-sharp
-    // at their exact integer pixel width with zero sub-pixel feathering.
+    // Zero-smoothing mode: snap stroke width to whole physical pixels and snap
+    // endpoints to exact physical pixel centers (odd physical widths) or pixel
+    // boundaries (even physical widths) so axis-aligned strokes render razor-sharp
+    // at their exact integer physical pixel width with zero sub-pixel feathering.
     bool crisp = (uSmoothing <= 0.0);
+    float strokeW = uStrokeWidth;
     if (crisp) {
-        float snapOff = mod(floor(uStrokeWidth + 0.5), 2.0) * 0.5;
+        float physW = max(1.0, floor(uStrokeWidth * uScale + 1e-4));
+        strokeW = physW / uScale;
+        float snapOff = mod(physW, 2.0) * 0.5;
         float bias = 0.5 - snapOff;
-        p0   = floor(p0   + bias) + snapOff;
-        p1   = floor(p1   + bias) + snapOff;
-        prev = floor(prev + bias) + snapOff;
-        next = floor(next + bias) + snapOff;
+        p0   = (floor(p0   * uScale + bias) + snapOff) / uScale;
+        p1   = (floor(p1   * uScale + bias) + snapOff) / uScale;
+        prev = (floor(prev * uScale + bias) + snapOff) / uScale;
+        next = (floor(next * uScale + bias) + snapOff) / uScale;
     }
 
     vec2 segVec = p1 - p0;
@@ -138,8 +143,8 @@ void main() {
     float nextLen = hasNext ? length(next - p1) : 0.0;
 
     float aa  = crisp ? 0.0 : (uSmoothing + 1.0);
-    float hw  = 0.5 * uStrokeWidth;
-    float ext = hw + (crisp ? 0.5 : aa);
+    float hw  = 0.5 * strokeW;
+    float ext = hw + (crisp ? (0.5 / uScale) : aa);
 
     vec2 dirIn  = hasPrev ? normalize(p0 - prev) : segDir;
     vec2 dirOut = hasNext ? normalize(next - p1) : segDir;

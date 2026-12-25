@@ -16,7 +16,7 @@ struct Canvas {
     FrameBuffer* frameBuffer;
     explicit Canvas(HWND window = nullptr, std::shared_ptr<Device> device = Device::shared())
         : ownedContext(std::make_unique<Context>(window, std::move(device))), context(ownedContext.get()),
-          ownedTransform(std::make_unique<UniformBuffer>(context, sizeof(float) * 16)), transform(ownedTransform.get()),
+          ownedTransform(std::make_unique<UniformBuffer>(context, sizeof(float) * 20)), transform(ownedTransform.get()),
           ownedFrameBuffer(std::make_unique<FrameBuffer>(context, FrameBuffer::Params{1, 1, 4})), frameBuffer(ownedFrameBuffer.get()) {}
     Canvas(const Canvas&) = delete;
     Canvas& operator=(const Canvas&) = delete;
@@ -29,8 +29,9 @@ struct Canvas {
             details = {width, height, scale};
             // Preserve Rev's OpenGL projection exactly. HLSL vertex ports convert
             // clip Z at their output boundary, including shaders using 3D matrices.
-            const float projection[16] = {2.0f / (float(width) / scale),0,0,0, 0,-2.0f / (float(height) / scale),0,0,
-                0,0,-1,0, -1,1,0,1};
+            const float safeScale = scale > 0.0f ? scale : 1.0f;
+            const float projection[20] = {2.0f / (float(width) / safeScale),0,0,0, 0,-2.0f / (float(height) / safeScale),0,0,
+                0,0,-1,0, -1,1,0,1, safeScale,0,0,0};
             transform->set(projection); flags.resize = false;
         }
         context->begin(); frameBuffer->bind(); flags.color = true; flags.stencil = false;

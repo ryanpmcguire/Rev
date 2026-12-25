@@ -4,6 +4,7 @@ layout(location = 0) in vec4 iPosition;  // xy = position, z = glyph index (floa
 
 layout(std140, binding = 0) uniform Transform {
     mat4 uProjection;
+    float uScale;
 };
 
 // Per-instance color data bound at UBO binding 1
@@ -40,6 +41,12 @@ void main() {
     CharVertex v = glyphs[index];
     fragUV = v.uv;
 
-    vec2 worldPos = iPosition.xy + v.pos;
-    gl_Position = uProjection * vec4(place(worldPos), 0.0, 1.0);
+    vec2 worldPos;
+    if (r0.x == 1.0 && r0.y == 0.0 && r1.x == 0.0 && r1.y == 1.0) {
+        vec2 origin = floor(place(iPosition.xy) * uScale + 0.5) / uScale;
+        worldPos = origin + v.pos;
+    } else {
+        worldPos = place(iPosition.xy + v.pos);
+    }
+    gl_Position = uProjection * vec4(worldPos, 0.0, 1.0);
 }

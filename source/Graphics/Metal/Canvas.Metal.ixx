@@ -33,6 +33,12 @@ export namespace Rev::Graphics {
             float scale = 1.0f;
         };
 
+        struct TransformData {
+            glm::mat4 projection;
+            float scale = 1.0f;
+            float pad[3] = { 0.0f, 0.0f, 0.0f };
+        };
+
         // Context management
         NativeWindow* window = nullptr;
         MetalContext* context = nullptr;
@@ -56,7 +62,7 @@ export namespace Rev::Graphics {
                 details.scale = metal_context_get_scale(context);
             }
 
-            transform = new UniformBuffer(context, sizeof(glm::mat4));
+            transform = new UniformBuffer(context, sizeof(TransformData));
             frameBuffer = new FrameBuffer(context, { .width = 1, .height = 1 });
         }
 
@@ -97,7 +103,8 @@ export namespace Rev::Graphics {
                 );
 
                 frameBuffer->resize(details.width, details.height);
-                transform->set(glm::value_ptr(projection));
+                TransformData transformData { projection, 1.0f };
+                transform->set(&transformData);
                 flags.resize = false;
             }
 

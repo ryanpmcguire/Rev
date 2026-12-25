@@ -74,7 +74,7 @@ export namespace Rev::Element {
             //--------------------------------------------------
 
             if (rectChanged) {
-                data.rect = this->rect.rounded().translate({ 0.0, 0.0 });
+                data.rect = this->rect;
             }
 
             // Style-only: fill colour, corner radii, border colours

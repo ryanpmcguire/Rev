@@ -4,6 +4,7 @@ layout(location = 0) in float dummyVertexID;
 
 layout(std140, binding = 0) uniform Transform {
     mat4 uProjection;
+    float uScale;
 };
 
 layout(std140, binding = 1) uniform Data {
@@ -21,6 +22,8 @@ out vec2 fragLocalPos;
 out vec4 fragColor;
 out vec4 cornerMask;
 out vec4 sideMask;
+flat out vec4 fragRect;
+flat out vec4 fragBorders;
 
 void main() {
 
@@ -53,20 +56,38 @@ void main() {
     cornerMask = cornerMasks[vid];
     vec2 cornerOffset = offsets[vid];
 
+    // Snap rect edges to physical pixels so straight edges land on exact
+    // physical pixel boundaries and shared edges between adjacent boxes match.
+    vec2 p0 = floor(vec2(x, y) * uScale + 0.5) / uScale;
+    vec2 p1 = floor(vec2(x + w, y + h) * uScale + 0.5) / uScale;
+    vec2 sSize = max(p1 - p0, vec2(0.0));
+    fragRect = vec4(p0, sSize);
+
+    // Snap non-zero border widths down to whole physical pixels (min 1 px) so
+    // thin 1px borders stay crisp and thin at fractional scales like 150%.
+    vec4 rawBorders = vec4(l_width, r_width, t_width, b_width);
+    vec4 snappedBorders = max(vec4(1.0), floor(rawBorders * uScale + 1e-4)) / uScale;
+    fragBorders = vec4(
+        rawBorders.x > 0.0 ? snappedBorders.x : 0.0,
+        rawBorders.y > 0.0 ? snappedBorders.y : 0.0,
+        rawBorders.z > 0.0 ? snappedBorders.z : 0.0,
+        rawBorders.w > 0.0 ? snappedBorders.w : 0.0
+    );
+
     // Expand rect and attributes
-    float shadowExtent = max(shadowSize + shadowBlur, 0);
-    vec2 expandedOrigin = vec2(x, y) - vec2(shadowExtent);
-    vec2 expandedSize   = vec2(w, h) + vec2(shadowExtent * 2.0);
+    float shadowExtent = max(shadowSize + shadowBlur, 0.0);
+    vec2 expandedOrigin = p0 - vec2(shadowExtent);
+    vec2 expandedSize   = sSize + vec2(shadowExtent * 2.0);
     vec2 expandedPos    = vec2(shadowX, shadowY) + expandedOrigin + cornerOffset * expandedSize;
 
     // Side scores, based on actual distance to the original rect sides.
     // These are intentionally not 0/1 masks anymore.
-    float minDim = max(min(w, h), 1.0);
+    float minDim = max(min(sSize.x, sSize.y), 1.0);
 
-    float dLeft   = expandedPos.x - x;
-    float dRight  = (x + w) - expandedPos.x;
-    float dTop    = expandedPos.y - y;
-    float dBottom = (y + h) - expandedPos.y;
+    float dLeft   = expandedPos.x - p0.x;
+    float dRight  = (p0.x + sSize.x) - expandedPos.x;
+    float dTop    = expandedPos.y - p0.y;
+    float dBottom = (p0.y + sSize.y) - expandedPos.y;
 
     sideMask = vec4(
         1.0 - dLeft   / minDim,

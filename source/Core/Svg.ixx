@@ -127,7 +127,7 @@ export namespace Rev::Core {
             if (bitmap.data) { delete[] bitmap.data; bitmap.data = nullptr; }
 
             // Render through the shared CPU pipeline...
-            bitmap = rasterize(resource, (int)width, (int)height);
+            bitmap = rasterize(resource, (int)std::round(width), (int)std::round(height));
 
             if (!bitmap.data) {
                 throw std::runtime_error("Svg::bake(): rasterization failed (empty/invalid SVG).");

@@ -1124,8 +1124,8 @@ export namespace Rev::Element {
 
             for (Line& line : lines) {
 
-                line.rect.x = std::round(rect.x + resolved.pad.l.val);
-                line.rect.y = std::round(runningY + rect.y + resolved.pad.t.val);
+                line.rect.x = rect.x + resolved.pad.l.val;
+                line.rect.y = runningY + rect.y + resolved.pad.t.val;
 
                 runningY += line.rect.h;
             }

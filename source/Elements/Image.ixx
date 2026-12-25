@@ -85,7 +85,7 @@ export namespace Rev::Element {
             if (resolved.hidden) { return; }
             if (!texture) { return; }
 
-            const Rect bounds = this->rect.rounded();
+            const Rect bounds = this->rect;
 
             if (bounds.w <= 0.0f || bounds.h <= 0.0f) { return; }
 
@@ -96,7 +96,7 @@ export namespace Rev::Element {
 
             Primitives::Svg::Data& data = *quad->data;
 
-            data.rect = Rect{ bounds.x + (bounds.w - w) * 0.5f, bounds.y + (bounds.h - h) * 0.5f, w, h }.rounded();
+            data.rect = Rect{ bounds.x + (bounds.w - w) * 0.5f, bounds.y + (bounds.h - h) * 0.5f, w, h };
             data.color = { 0, 0, 0, 0 };    // zero colour: the shader keeps the bitmap's own colours
             data.rotation = rotation;
             data.opacity = opacity * resolved.opacity;
